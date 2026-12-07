@@ -136,8 +136,11 @@ extern "C" LEX_API bool lexInitialize(const char* configDirectory,
         }
       }
       textures.add("logo.small", 64, 64, small.data());
+      // Tu nombre en F5 lleva este logo.
+      lex::platform::windows::hud::setClientAssets(path, small);
     }
   }
+  lex::platform::windows::hud::setClientAssets(path, {});
   auto& cosmetics = lex::platform::windows::game::Cosmetics::instance();
   cosmetics.load(path);
   {

@@ -52,3 +52,10 @@ export const REACHES = 80;
 // Texturas que la DLL repinta en vivo.
 export const CROSSHAIR = 67; // cuadrada
 export const HEALTH = { w: 131, estimate: 181, rows: 41, rowH: 36 }; // ancho 131 + vida real, 181 + vida estimada
+
+// Mas texturas que repinta la DLL (tamano unico; deben coincidir con Telemetry.cpp).
+export const NAMETAG = { w: 322, h: 46 }; // tu nombre con el logo en F5
+export const HITBOX = 75; // cuadrada: hitbox de otros jugadores
+export const HITBOX_SELF = 77; // cuadrada: tu hitbox en F5
+export const GLINT_ITEM = 139; // cuadrada: brillo de encantamiento de objetos
+export const GLINT_ACTOR = 141; // cuadrada: brillo de armaduras puestas

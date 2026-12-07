@@ -6,8 +6,10 @@ import { crc32, deflateSync } from 'node:zlib';
 import { ATLAS, BONES, COSMETICS, DENSITY, FILE_DATA, TRAIL, CHANNELS_FX, CAPE_PLAIN, bonesOf } from '../shared/cosmetics.mjs';
 import { PARTICLE_SIZE } from '../shared/filecosmetics.mjs';
 import { dfxBones, hitAnimation } from '../shared/deathfx.mjs';
-import { KILL_PARTICLES, choreography, cloneGeometry, killBones, tintOf } from '../shared/killfx.mjs';
-import { BASE_H, BASE_W, CHANNELS, COUNTS, COUNT_W, CROSSHAIR, EXTRA_H, GROUPS, HEALTH, HIT_COLOR, HUD_W, KILL_W, PEER_W, REACHES, REACH_W, SLOT, VALUES } from '../shared/telemetry.mjs';
+import { KILL_PARTICLES, choreography, cloneGeometry, killBones, pointOf, tintOf } from '../shared/killfx.mjs';
+import { anchorParticle, emitterOffset } from '../shared/filecosmetics.mjs';
+import { applyExtras, readModuleSettings } from './extras.mjs';
+import { BASE_H, BASE_W, CHANNELS, COUNTS, COUNT_W, CROSSHAIR, EXTRA_H, GROUPS, HEALTH, HUD_W, KILL_W, PEER_W, REACHES, REACH_W, SLOT, VALUES } from '../shared/telemetry.mjs';
 
 export const PACK_NAME = 'LeX_Cosmetics';
 export const HEADER_ID = '5d1f0b7e-6c1a-4f0e-9a55-1e0c11e47a01';
@@ -308,6 +310,8 @@ function particle(key, index) {
   };
 }
 
+const SELF_DZ = -40;
+
 export function buildPack(entity, options) {
   const selected = { kill: options.loadout?.kill?.replace(/^kill-/, '') ?? null, death: options.loadout?.death?.replace(/^death-/, '') ?? null };
   const { version, icon = null, particleIds = [], telemetry = true, disabledParticles = false } = options;
@@ -339,18 +343,25 @@ export function buildPack(entity, options) {
   d.animations.lex_trail = 'controller.animation.lex.trail';
   d.animations.lex_fx = 'controller.animation.lex.fx';
   // Lo de otros jugadores solo cerca: en un servidor lleno ahorra trabajo.
-  const nearOthers = options.healthOnSelf ? '1' : `!${LOCAL} && query.distance_from_camera < 28`;
+  // El muneco de la pausa/inventario cuenta como 'muerto' (query.is_alive = 0):
+  // si sus controladores lanzan las particulas de muerte sin mundo, el juego se
+  // cierra al cambiar de ventana. Nunca se animan en la interfaz.
+  const IN_WORLD = '!query.is_in_ui && !variable.is_paperdoll && !variable.map_face_icon';
+  const nearOthers = options.healthOnSelf ? IN_WORLD : `${IN_WORLD} && !${LOCAL} && query.distance_from_camera < 28`;
   d.scripts.animate.push({ lex_trail: LOCAL }, { lex_fx: nearOthers });
   d.animations.lex_dfx = 'controller.animation.lex.dfx';
   d.animations.lex_dfx_play = 'animation.lex.dfx';
   d.animations.lex_kfx_play = 'animation.lex.kfx';
   d.animations.lex_hfx_play = 'animation.lex.hfx';
-  const near = `(${LOCAL} || query.distance_from_camera < 24)`;
+  const near = `${IN_WORLD} && (${LOCAL} || query.distance_from_camera < 24)`;
   d.scripts.animate.push({ lex_dfx: near });
   // Cosmeticos por archivos: sus animaciones, un controlador de estados cada
   // uno (solo para ti) y sus particulas, con textura que pinta la DLL.
   Object.assign(d.animations, FILE_DATA.entity.animations);
-  for (const ctl of FILE_DATA.entity.animate) d.scripts.animate.push({ [ctl]: VISIBLE });
+  // Nunca en el muneco de la interfaz (pausa, inventario): sus particulas
+  // cierran el juego al cambiar de ventana. Ahi la mascota queda quieta.
+  const WORLD_ONLY = `${LOCAL} && !variable.is_first_person && !variable.is_paperdoll && !variable.map_face_icon`;
+  for (const ctl of FILE_DATA.entity.animate) d.scripts.animate.push({ [ctl]: WORLD_ONLY });
   d.particle_effects = { ...d.particle_effects, ...FILE_DATA.entity.particles };
   for (const p of FILE_DATA.particles) {
     files.set(`particles/lexf_${p.id}_${p.name}.json`, json(p.json));
@@ -383,8 +394,9 @@ export function buildPack(entity, options) {
       'controller.animation.lex.dfx': {
         initial_state: 'alive',
         states: {
-          alive: { transitions: [{ dead: '!query.is_alive' }] },
-          dead: { animations: [{ lex_dfx_play: 'query.is_local_player' }, { lex_kfx_play: '!query.is_local_player' }], transitions: [{ alive: 'query.is_alive' }] },
+          // Solo en una muerte real (lex_fxon lleva el tiempo desde que muere).
+          alive: { transitions: [{ dead: 'variable.lex_fxon' }] },
+          dead: { animations: [{ lex_dfx_play: 'query.is_local_player' }, { lex_kfx_play: '!query.is_local_player' }], transitions: [{ alive: '!variable.lex_fxon' }] },
         },
       },
       'controller.animation.lex.fx': {
@@ -429,10 +441,26 @@ export function buildPack(entity, options) {
     textures: ['Texture.default'],
     overlay_color: { r: tint('r'), g: tint('g'), b: tint('b'), a: tint('a') },
   }, `variable.lex_fxon && (${LOCAL} || query.distance_from_camera < 24)`);
-  for (const [name, p] of Object.entries(KILL_PARTICLES)) {
-    d.particle_effects[`lex_k_${name}`] = `lex:k_${name}`;
-    files.set(`particles/lex_k_${name}.json`, json(p));
+  for (const name of Object.keys(KILL_PARTICLES)) {
     if (options.fxTextures?.[name]) files.set(`textures/lex/kfx/${name}.png`, options.fxTextures[name]);
+  }
+  // Una variante de cada particula por punto del doble (y por si es tu muerte).
+  const allAnims = animations(selected);
+  for (const [key, self] of [['animation.lex.kfx', false], ['animation.lex.dfx', true]]) {
+    for (const list of Object.values(allAnims.animations[key]?.particle_effects ?? {})) {
+      for (const e of Array.isArray(list) ? list : [list]) {
+        const base = e.effect.replace(/^lex_k_/, '');
+        const variant = `lex_k_${base}_${(e.locator ?? 'body').replace('lexc_', '')}${self ? '_s' : ''}`;
+        if (!d.particle_effects[variant]) {
+          const p = anchorParticle(structuredClone(KILL_PARTICLES[base]), emitterOffset(pointOf(e.locator, self ? SELF_DZ : 0, self)));
+          p.particle_effect.description.identifier = `lex:${variant.slice(4)}`;
+          d.particle_effects[variant] = p.particle_effect.description.identifier;
+          files.set(`particles/${variant}.json`, json(p));
+        }
+        e.effect = variant;
+        delete e.locator;
+      }
+    }
   }
   show('lex_dfx', {
     rebuild_animation_matrices: true,
@@ -446,7 +474,6 @@ export function buildPack(entity, options) {
     bones,
   });
   // Solo la animacion elegida va en el pack (se elige al pulsar Jugar).
-  const SELF_DZ = -40;
   const geometry = [
     fxGeometry('geometry.lex.deathfx', killBones('lexDfx', [selected.death].filter(Boolean), SELF_DZ, true)),
     fxGeometry('geometry.lex.killfx', killBones('lexDfx', [selected.kill].filter(Boolean))),
@@ -459,6 +486,15 @@ export function buildPack(entity, options) {
     },
     bones: [...SKELETON, ...BONES, ...(options.extraBones ?? [])],
   }];
+
+  // Color de golpe, hitbox, nombre en F5, brillo e interfaz (electron/extras.mjs).
+  const hudExtra = {};
+  const extras = applyExtras({ d, show, files, geometry, controllers, animations: allAnims.animations, hud: hudExtra }, {
+    modules: options.modules ?? readModuleSettings(null),
+    vanilla: options.vanilla ?? { playerControllers: null, glint: {} },
+    encodePng, IN_WORLD, LOCAL,
+  });
+  if (options.onGlint) options.onGlint(extras.glints);
 
   if (telemetry) {
     d.geometry.lex_t = 'geometry.lex.telemetry';
@@ -549,16 +585,6 @@ export function buildPack(entity, options) {
       textures: [`Array.v[variable.lex_real ? math.clamp(math.ceil(query.health), 0, ${HEALTH.rows - 1}) : ${HEALTH.rows} + math.clamp(math.ceil(variable.lex_est), 0, 20)]`],
     }, plateIf);
 
-    // Color de golpe: la misma piel encima, pintada por la DLL.
-    d.textures.lex_hc = 'textures/lex/t/hc';
-    files.set('textures/lex/t/hc.png', blank(HIT_COLOR, HIT_COLOR));
-    show('lex_hitcolor', {
-      geometry: 'Geometry.default',
-      materials: [{ '*': 'Material.lex_blend' }],
-      textures: ['Texture.lex_hc'],
-      is_hurt_color: { r: 0, g: 0, b: 0, a: 0 },
-    }, `${options.healthOnSelf ? '!variable.is_first_person' : `!${LOCAL}`} && variable.lex_calm < 0.45 && !query.is_invisible`);
-
     // Muerte cercana: la DLL decide si fue tuya.
     // El alto lleva la distancia en bloques: la DLL solo cuenta muertes a tu lado.
     const kills = [];
@@ -589,6 +615,7 @@ export function buildPack(entity, options) {
           { binding_type: 'view', source_property_name: "('textures/lex/n/' + #inventory_stack_count)", target_property_name: '#texture' },
         ],
       },
+      ...hudExtra,
       root_panel: insert({ 'lex_marker@hud.lex_marker': {} }),
       gui_hotbar_grid_item: insert({ 'lex_count@hud.lex_count': {} }),
     }));
@@ -620,7 +647,7 @@ export function buildPack(entity, options) {
   files.set('entity/player.entity.json', json(out));
   files.set('render_controllers/lex.render_controllers.json', json({ format_version: '1.8.0', render_controllers: controllers }));
   files.set('models/entity/lex.geo.json', json({ format_version: '1.12.0', 'minecraft:geometry': geometry }));
-  files.set('animations/lex.animation.json', json(animations(selected)));
+  files.set('animations/lex.animation.json', json(allAnims));
   return files;
 }
 

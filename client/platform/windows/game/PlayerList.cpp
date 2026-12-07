@@ -88,6 +88,40 @@ PlayerList& PlayerList::instance() {
   return *list;
 }
 
+std::string PlayerList::ownGamertag() {
+  static std::mutex lock;
+  static std::string found;
+  static std::atomic<bool> started{false};
+  if (!started.exchange(true)) {
+    std::thread([]() {
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+      for (int attempt = 0; attempt < 30; ++attempt) {
+        Sleep(attempt == 0 ? 3000 : 10000);
+        std::string name;
+        forEachChunk([&](std::uintptr_t base, const std::uint64_t* q, std::size_t n) {
+          Sleep(1);
+          for (std::size_t i = 0; i + 8 < n && name.empty(); ++i) {
+            // std::string "GamertagHint" (12, capacidad 15) seguida de su valor.
+            if (q[i] == 0x67617472656d6147ull && q[i + 1] == 0x746e6948ull && q[i + 2] == 12 && q[i + 3] == 15) {
+              std::string value;
+              if (text(base + (i + 4) * 8, value)) value = clean(value);
+              if (value.size() >= 3 && value.size() <= 32) name = value;
+            }
+          }
+        });
+        if (!name.empty()) {
+          std::lock_guard<std::mutex> guard(lock);
+          found = name;
+          LEX_LOG_INFO("Gamertag localizado");
+          return;
+        }
+      }
+    }).detach();
+  }
+  std::lock_guard<std::mutex> guard(lock);
+  return found;
+}
+
 void PlayerList::touch() {
   lastTouch_.store(GetTickCount64());
   if (!started_.exchange(true)) std::thread([this]() { run(); }).detach();

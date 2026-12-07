@@ -17,6 +17,28 @@ export const PARTICLE_SIZE = { w: 512, h: 64, frame: 64 }; // alto real = h + ca
 const DENSITY = 12;
 
 const STATES = ['idle', 'walk', 'fly', 'sleep', 'breath'];
+
+// Nada de 'locator' en las particulas: si el punto de anclaje esta en una
+// geometria que no es la del jugador, el juego se cierra al pausarse (al cambiar
+// de ventana). En su lugar, el punto se escribe como desplazamiento del emisor,
+// en el espacio del jugador: el modelo mira a -z y el origen esta en los ojos.
+export const EYE = 1.62;
+export function emitterOffset([x, y, z]) {
+  const r = (n) => Math.round(n * 1000) / 1000;
+  return [r(-x / 16), r(y / 16 - EYE), r(-z / 16)];
+}
+const flipDir = (v) => (typeof v === 'number' ? -v : `-(${v})`);
+export function anchorParticle(json, offset, modelDirection = false) {
+  const effect = json.particle_effect;
+  effect.components['minecraft:emitter_local_space'] = { ...(effect.components['minecraft:emitter_local_space'] ?? {}), position: true, rotation: true };
+  for (const [k, shape] of Object.entries(effect.components)) {
+    if (!k.startsWith('minecraft:emitter_shape_')) continue;
+    shape.offset = offset;
+    // Direcciones escritas en ejes del modelo: al espacio del jugador.
+    if (modelDirection && Array.isArray(shape.direction)) shape.direction = [flipDir(shape.direction[0]), shape.direction[1], flipDir(shape.direction[2])];
+  }
+  return json;
+}
 const FACES = ['north', 'south', 'east', 'west', 'up', 'down'];
 
 // UV de caja (box UV) de Bedrock/Blockbench -> UV por cara.
@@ -95,7 +117,7 @@ export function compileAll(sources) {
     const S = meta.scale ?? 1;
     const at = (p) => p.map((n, i) => round(n * S + offset[i]));
     const size = (v) => v.map((n) => round(n * S));
-    const locators = {};
+    const locators = {}; // nombre -> posicion (unidades del jugador)
     bones.push({ name: prefix, pivot: at([0, 0, 0]), cubes: [] });
     for (const b of geo.bones ?? []) {
       const out = {
@@ -117,24 +139,22 @@ export function compileAll(sources) {
       if (b.rotation) out.rotation = b.rotation;
       // Huesos ocultos en reposo (parpados): las vistas previas no los dibujan.
       if ((meta.hiddenAtRest ?? []).includes(b.name)) out.motion = { scale: 0 };
-      if (b.locators) {
-        out.locators = {};
-        for (const [k, p] of Object.entries(b.locators)) {
-          const pos = Array.isArray(p) ? p : p.offset;
-          out.locators[`lexf_${id}_${k}`] = at(pos);
-          locators[k] = `lexf_${id}_${k}`;
-        }
-      }
+      for (const [k, p] of Object.entries(b.locators ?? {})) locators[k] = at(Array.isArray(p) ? p : p.offset);
       bones.push(out);
     }
 
     // Particulas: cada una ocupa un canal que la DLL pinta solo si llevas puesto
     // el cosmetico (sin el, la textura esta vacia y no se ve nada).
     const effects = {};
+    // Punto de salida de cada particula: el anclaje que usan sus animaciones.
+    const anchorOf = {};
+    for (const anim of Object.values(src.animations?.animations ?? {})) {
+      for (const list of Object.values(anim.particle_effects ?? {})) for (const e of Array.isArray(list) ? list : [list]) if (e.locator && locators[e.locator]) anchorOf[e.effect] ??= locators[e.locator];
+    }
     for (const p of src.particles ?? []) {
       if (channel >= PARTICLE_SLOTS) throw new Error('Demasiadas particulas de cosmeticos');
       const k = channel++;
-      const json = structuredClone(p.json);
+      const json = anchorParticle(structuredClone(p.json), emitterOffset(anchorOf[p.name] ?? at([0, 16, 0])), true);
       const effect = json.particle_effect;
       effect.description.identifier = `lex:f_${id}_${p.name}`;
       effect.description.basic_render_parameters.texture = `textures/lex/fp/${k}`;
@@ -173,7 +193,7 @@ export function compileAll(sources) {
           for (const e of Array.isArray(list) ? list : [list]) {
             if (!effects[e.effect]) throw new Error(`${id}: particula desconocida ${e.effect}`);
             e.effect = effects[e.effect];
-            if (e.locator) e.locator = locators[e.locator] ?? e.locator;
+            delete e.locator;
           }
         }
       }

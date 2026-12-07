@@ -55,6 +55,11 @@ void setMenuOpen(bool open);
 bool menuOpen();
 // Minecraft tambien lee el raton por GameInput: hay que congelarlo ahi.
 void startGameInputGuard();
+// Perspectiva libre: mientras esta activa el raton gira como siempre; al
+// soltarla se descuenta lo movido y la mira vuelve a donde estaba.
+void setFreelook(bool on);
+// Pulsa F5 (cambiar perspectiva) por ti, como si lo hicieras con el teclado.
+void tapPerspective(int times);
 }  // namespace mouse_guard
 
 }  // namespace lex::platform::windows

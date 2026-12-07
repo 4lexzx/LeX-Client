@@ -2,7 +2,10 @@
 
 #include <imgui.h>
 
+#include <cstdint>
+#include <filesystem>
 #include <string>
+#include <vector>
 
 #include "core/module/Module.h"
 
@@ -50,6 +53,10 @@ class HudModule : public core::module::Module {
   float y_;
   ImVec2 size_{0.0f, 0.0f};
 };
+
+// Carpeta de datos (brillo base del launcher) y logo de 64x64 RGBA para los
+// mods que repintan texturas del juego. Se fija una vez al iniciar.
+void setClientAssets(const std::filesystem::path& dataDir, std::vector<std::uint8_t> logo64);
 
 // Efecto a pantalla completa o centrado, sin posicion editable.
 class ScreenModule : public core::module::Module {

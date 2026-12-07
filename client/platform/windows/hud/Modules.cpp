@@ -14,6 +14,7 @@
 
 #include "core/module/ModuleManager.h"
 #include "core/platform/IPlatform.h"
+#include "core/util/Logger.h"
 #include "platform/windows/game/Cosmetics.h"
 #include "platform/windows/game/LiveTextures.h"
 #include "platform/windows/game/ItemPhysics.h"
@@ -505,12 +506,238 @@ class AutoSprint final : public OptionModule {
   AutoSprint() : OptionModule("Sprint automático", "Corre siempre que avanzas", Category::Utility, "icon.module.toggle_sprint", "ctrl_sprintonmovement", 1.0f) {}
 };
 
-class EnchantGlint final : public OptionModule {
- public:
-  EnchantGlint() : OptionModule("Brillo de encantamiento", "Menos destello en espadas y armaduras encantadas", Category::Visual, "icon.star", "glint_strength", 0.0f) {
-    settings().add<FloatSetting>("Intensidad", "0 lo quita", 0.0f).withRange(0.0f, 1.0f);
+// ---------------------------------------------------------------- texturas del pack
+// Estos mods repintan texturas del pack de LeX: las dibuja el propio juego, asi
+// que se ven en cualquier servidor (launcher/electron/extras.mjs).
+struct ClientAssets {
+  std::filesystem::path dir;
+  std::vector<std::uint8_t> logo;  // 64x64 RGBA
+};
+ClientAssets& assets() {
+  static ClientAssets* a = new ClientAssets();
+  return *a;
+}
+
+std::vector<std::uint8_t> solidRgba(int w, int h, ImU32 color) {
+  std::vector<std::uint8_t> out(static_cast<std::size_t>(w) * h * 4);
+  for (std::size_t i = 0; i < out.size(); i += 4) std::memcpy(&out[i], &color, 4);
+  return out;
+}
+
+// Mezcla "encima" de un pixel RGBA de 0-255 con color y opacidad de 0-1.
+void over(std::uint8_t* d, float r, float g, float b, float a) {
+  if (a <= 0.0f) return;
+  const float da = d[3] / 255.0f;
+  const float oa = a + da * (1.0f - a);
+  const auto mix = [&](std::uint8_t dc, float sc) { return static_cast<std::uint8_t>(std::clamp((sc * 255.0f * a + dc * da * (1.0f - a)) / oa, 0.0f, 255.0f)); };
+  d[0] = mix(d[0], r);
+  d[1] = mix(d[1], g);
+  d[2] = mix(d[2], b);
+  d[3] = static_cast<std::uint8_t>(std::clamp(oa * 255.0f, 0.0f, 255.0f));
+}
+
+// Tu nombre como lo dibuja el juego (texto blanco con sombra sobre un recuadro
+// oscuro) y el logo de LeX delante.
+std::vector<std::uint8_t> renderNametag(const std::string& name, bool withLogo, bool background, Color color) {
+  constexpr int W = game::kNametagW;
+  constexpr int H = game::kNametagH;
+  std::vector<std::uint8_t> out(static_cast<std::size_t>(W) * H * 4, 0);
+  const int length = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, nullptr, 0);
+  if (length <= 1) return out;
+  std::wstring wide(static_cast<std::size_t>(length - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, wide.data(), length);
+
+  HDC dc = CreateCompatibleDC(nullptr);
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = W;
+  info.bmiHeader.biHeight = -H;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HBITMAP bitmap = dc != nullptr ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+  if (bitmap == nullptr || bits == nullptr) {
+    if (bitmap != nullptr) DeleteObject(bitmap);
+    if (dc != nullptr) DeleteDC(dc);
+    return out;
   }
-  float target() override { return setting<FloatSetting>(*this, "Intensidad").value(); }
+  const HGDIOBJ previous = SelectObject(dc, bitmap);
+  const bool logo = withLogo && assets().logo.size() == 64 * 64 * 4;
+  const int logoSize = logo ? 36 : 0;
+  const int gap = logo ? 6 : 0;
+  HFONT font = nullptr;
+  SIZE size{};
+  for (int px = 34; px >= 14; px -= 2) {
+    if (font != nullptr) DeleteObject(font);
+    font = CreateFontW(-px, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    SelectObject(dc, font);
+    GetTextExtentPoint32W(dc, wide.c_str(), static_cast<int>(wide.size()), &size);
+    if (size.cx + logoSize + gap + 24 <= W) break;
+  }
+  std::memset(bits, 0, static_cast<std::size_t>(W) * H * 4);
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, RGB(255, 255, 255));
+  const int total = static_cast<int>(size.cx) + logoSize + gap;
+  const int x0 = (W - total) / 2;
+  const int textX = x0 + logoSize + gap;
+  const int textY = (H - static_cast<int>(size.cy)) / 2;
+  TextOutW(dc, textX, textY, wide.c_str(), static_cast<int>(wide.size()));
+  GdiFlush();
+  const auto* cover = static_cast<const std::uint8_t*>(bits);  // BGRA, texto en blanco
+
+  if (background) {
+    for (int y = 2; y < H - 2; ++y) {
+      for (int x = std::max(0, x0 - 10); x < std::min(W, x0 + total + 10); ++x) over(&out[(static_cast<std::size_t>(y) * W + x) * 4], 0, 0, 0, 0.32f);
+    }
+  }
+  if (logo) {
+    const int ly = (H - logoSize) / 2;
+    for (int y = 0; y < logoSize; ++y) {
+      for (int x = 0; x < logoSize; ++x) {
+        const std::uint8_t* p = &assets().logo[(static_cast<std::size_t>(y * 64 / logoSize) * 64 + x * 64 / logoSize) * 4];
+        over(&out[(static_cast<std::size_t>(ly + y) * W + x0 + x) * 4], p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f, p[3] / 255.0f);
+      }
+    }
+  }
+  // Sombra (2 px abajo a la derecha) y despues el texto.
+  for (const int shift : {2, 0}) {
+    for (int y = 0; y < H; ++y) {
+      for (int x = 0; x < W; ++x) {
+        const int sx = x - shift;
+        const int sy = y - shift;
+        if (sx < 0 || sy < 0) continue;
+        const float a = cover[(static_cast<std::size_t>(sy) * W + sx) * 4 + 1] / 255.0f;
+        if (shift != 0) over(&out[(static_cast<std::size_t>(y) * W + x) * 4], 0.24f, 0.24f, 0.24f, a * color.a);
+        else over(&out[(static_cast<std::size_t>(y) * W + x) * 4], color.r, color.g, color.b, a * color.a);
+      }
+    }
+  }
+  SelectObject(dc, previous);
+  DeleteObject(font);
+  DeleteObject(bitmap);
+  DeleteDC(dc);
+  return out;
+}
+
+// Tu nombre con el logo encima de ti en F5 (el juego nunca dibuja el tuyo).
+class NameTag final : public ScreenModule {
+ public:
+  NameTag() : ScreenModule("Nombre en F5", "Tu nombre con el logo de LeX encima de ti en tercera persona", Category::Visual, "icon.module.nametag") {
+    settings().add<BoolSetting>("Logo LeX", "El logo delante de tu nombre", true);
+    settings().add<BoolSetting>("Fondo", "Recuadro oscuro como el del juego", true);
+    settings().add<ColorSetting>("Color", "Color del nombre", Color{1.0f, 1.0f, 1.0f, 1.0f});
+    setEnabled(true);
+  }
+  void onDisable() override {
+    key_.clear();
+    game::LiveTextures::instance().set(game::Live::Nametag, game::kNametagW, game::kNametagH, solidRgba(game::kNametagW, game::kNametagH, 0));
+  }
+  void paint(ImDrawList&, ImVec2, float) override {
+    const std::string name = game::PlayerList::ownGamertag();
+    if (name.empty()) return;
+    const bool logo = setting<BoolSetting>(*this, "Logo LeX").value();
+    const bool background = setting<BoolSetting>(*this, "Fondo").value();
+    const Color color = setting<ColorSetting>(*this, "Color").value();
+    const std::string key = name + (logo ? "|L" : "|-") + (background ? "F" : "-") + std::to_string(color.toArgb());
+    if (key == key_) return;
+    key_ = key;
+    game::LiveTextures::instance().set(game::Live::Nametag, game::kNametagW, game::kNametagH, renderNametag(name, logo, background, color));
+  }
+
+ private:
+  std::string key_;
+};
+
+// Aristas de la caja de colision de cada jugador (y la tuya en F5).
+class Hitbox final : public ScreenModule {
+ public:
+  Hitbox() : ScreenModule("Hitbox", "Caja de colisión de los jugadores, como en Java", Category::Visual, "icon.module.crosshair") {
+    settings().add<ColorSetting>("Color", "Color de las aristas", Color{1.0f, 1.0f, 1.0f, 1.0f});
+    settings().add<BoolSetting>("Tu hitbox en F5", "También la tuya en tercera persona", true);
+  }
+  void onDisable() override { publish(0, 0); }
+  void paint(ImDrawList&, ImVec2, float) override {
+    const Color c = setting<ColorSetting>(*this, "Color").value();
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a));
+    publish(color, setting<BoolSetting>(*this, "Tu hitbox en F5").value() ? color : 0);
+  }
+
+ private:
+  static void publish(ImU32 others, ImU32 self) {
+    auto& live = game::LiveTextures::instance();
+    live.set(game::Live::HitboxOther, game::kHitbox, game::kHitbox, solidRgba(game::kHitbox, game::kHitbox, others));
+    live.set(game::Live::HitboxSelf, game::kHitboxSelf, game::kHitboxSelf, solidRgba(game::kHitboxSelf, game::kHitboxSelf, self));
+  }
+};
+
+// Brillo de encantamiento: fuerza y color sobre la textura del juego (el
+// launcher deja la original en glint_item.png y glint_actor.png).
+class EnchantGlint final : public ScreenModule {
+ public:
+  EnchantGlint() : ScreenModule("Brillo de encantamiento", "Fuerza y color del brillo de objetos y armaduras encantadas", Category::Visual, "icon.star") {
+    settings().add<FloatSetting>("Fuerza", "1 es el del juego, 0 lo quita", 1.0f).withRange(0.0f, 2.0f);
+    settings().add<BoolSetting>("Color propio", "Pinta el brillo con tu color", false);
+    settings().add<ColorSetting>("Color", "Color del brillo", Color{1.0f, 0.31f, 0.85f, 1.0f});
+    setEnabled(true);
+  }
+  void onDisable() override {
+    key_.clear();
+    publish(1.0f, false, Color{1.0f, 1.0f, 1.0f, 1.0f});
+  }
+  void paint(ImDrawList&, ImVec2, float) override {
+    restoreOption();
+    const float strength = setting<FloatSetting>(*this, "Fuerza").value();
+    const bool tinted = setting<BoolSetting>(*this, "Color propio").value();
+    const Color color = setting<ColorSetting>(*this, "Color").value();
+    const std::string key = std::to_string(strength) + (tinted ? "|C" : "|-") + std::to_string(color.toArgb());
+    if (key == key_) return;
+    key_ = key;
+    publish(strength, tinted, color);
+  }
+
+ private:
+  // La version anterior bajaba glint_strength a 0 y el juego lo guardaba.
+  void restoreOption() {
+    if (restored_) return;
+    auto& options = game::Options::instance();
+    if (!options.ready()) return;
+    float value = 1.0f;
+    if (options.get("glint_strength", value) && value < 0.01f) options.set("glint_strength", 1.0f);
+    restored_ = true;
+  }
+  void publish(float strength, bool tinted, Color color) {
+    const struct {
+      game::Live which;
+      int size;
+      const char* file;
+    } targets[] = {{game::Live::GlintItem, game::kGlintItem, "glint_item.png"}, {game::Live::GlintActor, game::kGlintActor, "glint_actor.png"}};
+    for (const auto& t : targets) {
+      auto& base = bases_[t.which == game::Live::GlintItem ? 0 : 1];
+      if (base.empty()) {
+        int w = 0;
+        int h = 0;
+        std::vector<std::uint8_t> rgba;
+        if (!game::Cosmetics::readImage(assets().dir / t.file, w, h, rgba) || w != t.size || h != t.size) continue;
+        base = std::move(rgba);
+      }
+      // Mismo calculo que tintGlint en launcher/electron/extras.mjs.
+      std::vector<std::uint8_t> out(base.size());
+      const float k = std::clamp(strength, 0.0f, 2.0f);
+      for (std::size_t i = 0; i < base.size(); i += 4) {
+        const float l = static_cast<float>(std::max({base[i], base[i + 1], base[i + 2]}));
+        for (int c = 0; c < 3; ++c) {
+          const float source = tinted ? l * (c == 0 ? color.r : c == 1 ? color.g : color.b) : base[i + c];
+          out[i + c] = static_cast<std::uint8_t>(std::clamp(source * k, 0.0f, 255.0f));
+        }
+        out[i + 3] = base[i + 3];
+      }
+      game::LiveTextures::instance().set(t.which, t.size, t.size, std::move(out));
+    }
+  }
+  std::array<std::vector<std::uint8_t>, 2> bases_;
+  std::string key_;
+  bool restored_ = false;
 };
 
 class HideHand final : public OptionModule {
@@ -518,12 +745,13 @@ class HideHand final : public OptionModule {
   HideHand() : OptionModule("Sin mano", "Oculta la mano y el objeto para ver más", Category::Visual, "icon.module.nametag", "gfx_hidehand", 1.0f) {}
 };
 
-class GuiOpacity final : public OptionModule {
+// La opacidad va en el pack (la barra del HUD): el launcher la lee de aqui.
+class GuiOpacity final : public ScreenModule {
  public:
-  GuiOpacity() : OptionModule("Interfaz transparente", "Opacidad de la barra y el HUD del juego", Category::Visual, "icon.module.screenshot", "gfx_interface_opacity", 0.6f) {
+  GuiOpacity() : ScreenModule("Interfaz transparente", "Barra de objetos y corazones más transparentes (se aplica al pulsar Jugar en el launcher)", Category::Visual, "icon.module.screenshot") {
     settings().add<FloatSetting>("Opacidad", "1 es normal", 0.6f).withRange(0.1f, 1.0f);
   }
-  float target() override { return setting<FloatSetting>(*this, "Opacidad").value(); }
+  void paint(ImDrawList&, ImVec2, float) override {}
 };
 
 class ClearVision final : public OptionModule {
@@ -538,36 +766,61 @@ class CapePhysics final : public ScreenModule {
   void paint(ImDrawList&, ImVec2, float) override { game::Cosmetics::instance().setCapePhysics(true); }
 };
 
-// Tiñe a otros jugadores con tu color al recibir daño.
+// El tinte rojo del propio juego al recibir dano, con tu color. Va en el pack
+// (como un pack de texturas): el launcher lee el color de aqui al pulsar Jugar.
 class HitColor final : public ScreenModule {
  public:
-  HitColor() : ScreenModule("Color de golpe", "Color de los jugadores al recibir daño", Category::Visual, "icon.module.hurtcam") {
+  HitColor() : ScreenModule("Color de golpe", "Color de los jugadores al recibir daño (se aplica al pulsar Jugar en el launcher)", Category::Visual, "icon.module.hurtcam") {
     settings().add<ColorSetting>("Color", "Color e intensidad", Color{0.25f, 0.65f, 1.0f, 0.7f});
     settings().add<BoolSetting>("RGB", "Recorre el arcoíris", false);
     setEnabled(true);
   }
-  void onDisable() override {
-    last_ = 0;
-    publish(0);
+  void paint(ImDrawList&, ImVec2, float) override {}
+};
+
+// Mantener la tecla: tercera persona y el raton mira alrededor; al soltarla
+// vuelves a tu vista y a apuntar exactamente donde estabas.
+class Freelook final : public ScreenModule {
+ public:
+  Freelook() : ScreenModule("Perspectiva libre", "Mantén la tecla para mirar a tu alrededor en tercera persona; al soltarla vuelves a apuntar donde estabas", Category::Utility, "icon.module.zoom") {
+    Keybind key;
+    key.key = VK_LMENU;
+    settings().add<KeybindSetting>("Tecla", "Mantener pulsada", key);
+    setEnabled(true);
   }
+  void onDisable() override { release(); }
   void paint(ImDrawList&, ImVec2, float) override {
-    Color c = setting<ColorSetting>(*this, "Color").value();
-    if (setting<BoolSetting>(*this, "RGB").value()) {
-      ImGui::ColorConvertHSVtoRGB(std::floor(std::fmod(static_cast<float>(ImGui::GetTime()) * 0.35f, 1.0f) * 24.0f) / 24.0f, 0.9f, 1.0f, c.r, c.g, c.b);
-    }
-    const ImU32 now = ImGui::ColorConvertFloat4ToU32(ImVec4(c.r, c.g, c.b, c.a));
-    if (now == last_) return;
-    last_ = now;
-    publish(now);
+    const Input& input = Input::instance();
+    const bool held = !editing() && input.gameplay() && input.down(setting<KeybindSetting>(*this, "Tecla").value().key);
+    if (held && !active_) begin();
+    else if (!held && active_) release();
   }
 
  private:
-  static void publish(ImU32 color) {
-    std::vector<std::uint8_t> fill(71 * 71 * 4);
-    for (std::size_t i = 0; i < fill.size(); i += 4) std::memcpy(&fill[i], &color, 4);
-    game::LiveTextures::instance().set(game::Live::HitColor, 71, 71, std::move(fill));
+  // La vista se cambia pulsando F5 por ti (escribir la opcion solo funciona en
+  // un sentido): primera -> tercera; al soltar, dos mas: frontal -> primera.
+  void begin() {
+    active_ = true;
+    float view = 1.0f;
+    auto& options = game::Options::instance();
+    fromFirst_ = options.ready() && options.get("game_thirdperson", view) && view < 0.5f;
+    const bool wrote = fromFirst_ && options.set("game_thirdperson", 1.0f);
+    LEX_LOG_INFO("Perspectiva libre: inicio, vista " + std::to_string(view) + (wrote ? " -> 1" : ""));
+    mouse_guard::setFreelook(true);
   }
-  ImU32 last_ = 0;
+  void release() {
+    if (!active_) return;
+    active_ = false;
+    mouse_guard::setFreelook(false);
+    if (!fromFirst_) return;
+    auto& options = game::Options::instance();
+    const bool wrote = options.set("game_thirdperson", 0.0f);
+    float now = -1.0f;
+    options.get("game_thirdperson", now);
+    LEX_LOG_INFO("Perspectiva libre: fin, escrito " + std::string(wrote ? "si" : "no") + ", ahora " + std::to_string(now));
+  }
+  bool active_ = false;
+  bool fromFirst_ = false;
 };
 
 class ItemPhysicsModule final : public ScreenModule {
@@ -965,6 +1218,11 @@ void add() {
 
 }  // namespace
 
+void setClientAssets(const std::filesystem::path& dataDir, std::vector<std::uint8_t> logo64) {
+  assets().dir = dataDir;
+  if (!logo64.empty()) assets().logo = std::move(logo64);
+}
+
 std::string moduleStatus(const core::module::Module& module) {
   if (module.name() != "Vida de jugadores") return {};
   const auto peer = game::peerHealth();
@@ -1006,6 +1264,9 @@ void registerAllModules() {
   add<CapePhysics>();
   add<ItemPhysicsModule>();
   add<HitColor>();
+  add<Hitbox>();
+  add<NameTag>();
+  add<Freelook>();
   add<HitMarker>();
   add<ArmorWarning>();
   add<EnchantGlint>();

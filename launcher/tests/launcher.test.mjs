@@ -77,7 +77,8 @@ test('el pack conserva al jugador y solo afecta al local', () => {
   const source = entity();
   const files = buildPack(source, { version: [1, 0, 1] });
   const d = JSON.parse(files.get('entity/player.entity.json'))['minecraft:client_entity'].description;
-  assert.ok(d.render_controllers.length <= 17, `${d.render_controllers.length} controles por jugador`);
+  // 18: el nombre en F5 (solo tuyo) necesita su propio control.
+  assert.ok(d.render_controllers.length <= 18, `${d.render_controllers.length} controles por jugador`);
   for (const a of d.scripts.animate.slice(1)) assert.match(Object.values(a)[0], /query\.is_local_player/, 'ninguna animación corre para todos');
   for (const k of CHANNELS_FX) assert.ok(files.has(`particles/lex_fx_${k}.json`));
   for (const rc of d.render_controllers.slice(1)) assert.match(Object.values(rc)[0], /query\.is_local_player/);
@@ -256,6 +257,94 @@ test('kills y muertes: doble con la skin, coreografía elegida, partículas y cu
   const used = new Set(Object.values(anims['animation.lex.kfx'].particle_effects).flat().map((e) => e.effect));
   for (const e of used) {
     assert.ok(d.particle_effects[e], e);
-    assert.ok(files.has(`textures/lex/kfx/${e.replace('lex_k_', '')}.png`), e);
+    assert.ok(files.has(`textures/lex/kfx/${e.replace('lex_k_', '').split('_')[0]}.png`), e);
+  }
+});
+
+test('ninguna partícula usa anclajes (locator): cerraban el juego al cambiar de ventana', () => {
+  const files = buildPack(entity(), { version: [1, 0, 1], loadout: { kill: 'kill-execution', death: 'death-bleed' } });
+  const anims = JSON.parse(files.get('animations/lex.animation.json')).animations;
+  for (const [name, a] of Object.entries(anims)) {
+    for (const list of Object.values(a.particle_effects ?? {})) {
+      for (const e of Array.isArray(list) ? list : [list]) assert.ok(!e.locator, `${name} usa locator ${e.locator}`);
+    }
+  }
+  for (const g of JSON.parse(files.get('models/entity/lex.geo.json'))['minecraft:geometry']) {
+    for (const b of g.bones) assert.ok(!b.locators, `${g.description.identifier}: ${b.name} declara locators`);
+  }
+  // Cada particula usada esta registrada y su punto va como desplazamiento del emisor.
+  const d = JSON.parse(files.get('entity/player.entity.json'))['minecraft:client_entity'].description;
+  // Lo que lanza particulas no corre en el muneco de la interfaz.
+  for (const a of d.scripts.animate) {
+    const [k, cond] = typeof a === 'string' ? [a, ''] : Object.entries(a)[0];
+    if (k.startsWith('lexf_')) assert.match(cond, /!variable\.is_paperdoll/, `${k} corre en el muneco`);
+    // Muerte/kill/golpe tampoco: el muneco de la pausa cuenta como muerto y sus
+    // particulas cerraban el juego al cambiar de ventana.
+    if (['lex_dfx', 'lex_fx'].includes(k)) assert.match(cond, /!query\.is_in_ui && !variable\.is_paperdoll/, `${k} corre en la interfaz`);
+  }
+  const ctl = JSON.parse(files.get('animation_controllers/lex.animation_controllers.json')).animation_controllers['controller.animation.lex.dfx'];
+  assert.equal(ctl.states.alive.transitions[0].dead, 'variable.lex_fxon');
+  for (const a of Object.values(anims)) {
+    for (const list of Object.values(a.particle_effects ?? {})) {
+      for (const e of Array.isArray(list) ? list : [list]) assert.ok(d.particle_effects[e.effect], e.effect);
+    }
+  }
+});
+
+test('mods del pack: color de golpe, hitbox, nombre en F5, brillo e interfaz', async () => {
+  const { argb, fixGlintOption, readModuleSettings, tintGlint } = await import('../electron/extras.mjs');
+  const T = await import('../shared/telemetry.mjs');
+  // Los tamanos que repinta la DLL coinciden con los del launcher.
+  const h = readFileSync(new URL('../../client/platform/windows/game/Telemetry.h', import.meta.url), 'utf8');
+  const num = (name) => Number(new RegExp(`${name} = ([0-9]+);`).exec(h)?.[1]);
+  assert.deepEqual([num('kNametagW'), num('kNametagH')], [T.NAMETAG.w, T.NAMETAG.h]);
+  assert.deepEqual([num('kHitbox'), num('kHitboxSelf'), num('kGlintItem'), num('kGlintActor')], [T.HITBOX, T.HITBOX_SELF, T.GLINT_ITEM, T.GLINT_ACTOR]);
+
+  assert.deepEqual(argb(0x80ff0000).map((v) => Math.round(v * 255)), [255, 0, 0, 128]);
+  const dir = mkdtempSync(join(tmpdir(), 'lex-mods-'));
+  try {
+    const config = join(dir, 'client.json');
+    writeFileSync(config, JSON.stringify({ modules: {
+      'Color de golpe': { enabled: true, settings: { Color: 0xff00ff00, RGB: false } },
+      Hitbox: { enabled: true, settings: { Color: 0xffff0000 } },
+      'Interfaz transparente': { enabled: true, settings: { Opacidad: 0.4 } },
+    } }));
+    const modules = readModuleSettings(config);
+    const third = { geometry: 'Geometry.default', materials: [{ '*': 'Material.default' }], textures: ['Texture.default'] };
+    const glint = { width: 4, height: 4, data: new Uint8ClampedArray(64).fill(200) };
+    let saved = null;
+    const files = buildPack(entity(), {
+      version: [1, 0, 1], modules,
+      vanilla: { playerControllers: { 'controller.render.player.third_person': third }, glint: { item: glint, actor: glint } },
+      onGlint: (g) => { saved = g; },
+    });
+    // Tinte de golpe del propio juego, en su control de tercera persona.
+    const rc = JSON.parse(files.get('render_controllers/lex.render_controllers.json')).render_controllers;
+    const hurt = rc['controller.render.player.third_person'].is_hurt_color;
+    assert.deepEqual([hurt.r, hurt.g, hurt.b], ['0.000', '1.000', '0.000']);
+    assert.equal(rc['controller.render.player.third_person'].geometry, 'Geometry.default');
+    assert.ok(!rc['controller.render.lex_hitcolor'], 'el tinte antiguo por textura ya no se usa');
+    // Hitbox con el color guardado, nombre en F5 solo para ti y fuera de la interfaz.
+    assert.ok(files.has('textures/lex/t/hb.png') && rc['controller.render.lex_hitbox']);
+    const d = JSON.parse(files.get('entity/player.entity.json'))['minecraft:client_entity'].description;
+    const when = (id) => Object.values(d.render_controllers.find((r) => typeof r === 'object' && r[`controller.render.${id}`]))[0];
+    assert.match(when('lex_nametag'), /query\.is_local_player && !variable\.is_first_person/);
+    assert.match(when('lex_nametag'), /!query\.is_in_ui/);
+    // Brillo con tamano propio (lo repinta la DLL) y su base guardada para ella.
+    assert.ok(files.has('textures/misc/enchanted_item_glint.png') && files.has('textures/misc/enchanted_actor_glint.png'));
+    assert.equal(saved.item.width, T.GLINT_ITEM);
+    assert.equal(saved.actor.width, T.GLINT_ACTOR);
+    assert.equal(tintGlint(glint, { intensity: 0.5 }).data[0], 100);
+    // Interfaz: la barra con la opacidad elegida.
+    const hud = JSON.parse(files.get('ui/hud_screen.json'));
+    assert.equal(hud.hotbar_slot_image.alpha, 0.4);
+
+    // options.txt: solo se arregla un brillo a 0, sin tocar el resto.
+    const opt = join(dir, 'options.txt');
+    writeFileSync(opt, 'gfx_gamma:6\r\nglint_strength:0\r\nglint_speed:0.5\r\n');
+    fixGlintOption([opt]);
+    assert.equal(readFileSync(opt, 'utf8'), 'gfx_gamma:6\r\nglint_strength:1\r\nglint_speed:0.5\r\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

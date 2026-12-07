@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detect, inject, isRunning, launch } from './game.mjs';
-import { PRESETS, applyPreset, currentOptions, restore } from './optimizer.mjs';
-import { PACK_NAME, buildPack, readParticleIds, findSkin, readPlayerEntity, setGlobalPack, writeClientAssets, writeItemIcons, writePack } from './pack.mjs';
-import { vanillaPets } from './vanilla.mjs';
+import { PRESETS, applyPreset, currentOptions, optionFiles, restore } from './optimizer.mjs';
+import { PACK_NAME, buildPack, encodePng, findEntry, readParticleIds, findSkin, readPlayerEntity, setGlobalPack, writeClientAssets, writeItemIcons, writePack } from './pack.mjs';
+import { decodePng, vanillaPets } from './vanilla.mjs';
+import { fixGlintOption, readModuleSettings, readVanillaExtras } from './extras.mjs';
 import { cleanLoadout, find, registerFiles } from '../shared/cosmetics.mjs';
 import { loadFileCosmetics } from './filecosmetics.mjs';
 
@@ -130,7 +131,16 @@ export function prepare(gameDir) {
     fxTextures: Object.fromEntries(existsSync(join(root, 'assets', 'fx')) ? readdirSync(join(root, 'assets', 'fx')).filter((n) => n.endsWith('.png')).map((n) => [n.slice(0, -4), readFileSync(join(root, 'assets', 'fx', n))]) : []),
     // Modo prueba: vida, golpes y kills tambien sobre ti, para verlos sin otro jugador.
     healthOnSelf: process.argv.includes('--health-on-self') || Boolean(state().selfTest),
+    // Mods del pack: sus ajustes (client.json) y lo que se copia del juego.
+    modules: readModuleSettings(configPath),
+    vanilla: readVanillaExtras(gameDir, { findEntry, decodePng }),
+    // Brillo sin tenir: la DLL lo repinta con el color que elijas en el juego.
+    onGlint: (glints) => {
+      mkdirSync(dataDir, { recursive: true });
+      for (const [key, image] of Object.entries(glints)) writeFileSync(join(dataDir, `glint_${key}.png`), encodePng(image));
+    },
   }));
+  fixGlintOption(optionFiles(usersDir));
   setGlobalPack(usersDir, version);
   writeClientAssets(root, dataDir, pets, fileAssets);
   writeItemIcons(gameDir, usersDir, dataDir);

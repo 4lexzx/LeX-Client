@@ -29,6 +29,15 @@ export const KILL_SWATCHES = {
 };
 
 export const LENGTH = 6.5;
+
+// Puntos del doble de donde salen las particulas (unidades del modelo). Van
+// como desplazamiento del emisor, nunca como 'locator' (eso cerraba el juego).
+export const CLONE_POINTS = { lexc_feet: [0, 0.5, 0], lexc_chest: [0, 18, -2], lexc_neck: [0, 24, 0], lexc_head: [0, 30, 0] };
+// El doble de tu propia muerte esta girado 180 grados y desplazado dz.
+export const pointOf = (name, dz = 0, flip = false) => {
+  const [x, y, z] = CLONE_POINTS[name] ?? [0, 16, 0];
+  return flip ? [-x, y, dz - z] : [x, y, z + dz];
+};
 const FACES = ['north', 'south', 'east', 'west', 'up', 'down'];
 
 // --- el doble del jugador: mismas piezas y UV de caja que la skin de 64x64 ---
@@ -44,8 +53,8 @@ const SKIN = [
 // dz/flip: al morir tu, el doble aparece delante de la camara y mirandote.
 export function cloneGeometry(identifier, dz = 0, flip = false) {
   const at = ([x, y, z]) => [x, y, z + dz];
-  const bones = [{ name: 'lexC', pivot: at([0, 0, 0]), ...(flip ? { rotation: [0, 180, 0] } : {}), cubes: [],
-    locators: { lexc_feet: at([0, 0.5, 0]), lexc_chest: at([0, 18, -2]), lexc_neck: at([0, 24, 0]), lexc_head: at([0, 30, 0]) } }];
+  // Sin 'locators': ver CLONE_POINTS.
+  const bones = [{ name: 'lexC', pivot: at([0, 0, 0]), ...(flip ? { rotation: [0, 180, 0] } : {}), cubes: [] }];
   for (const [name, parent, pivot, cubes] of SKIN) {
     bones.push({
       name: `lexC_${name}`, parent: parent ? `lexC_${parent}` : 'lexC', pivot: at(pivot),

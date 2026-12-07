@@ -51,7 +51,7 @@ export function applyOptions(text, values, maxDistance) {
   return { text: lines.join(eol), changed };
 }
 
-function optionFiles(usersDir) {
+export function optionFiles(usersDir) {
   if (!existsSync(usersDir)) return [];
   return readdirSync(usersDir)
     .map((u) => join(usersDir, u, 'games', 'com.mojang', 'minecraftpe', 'options.txt'))

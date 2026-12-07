@@ -52,7 +52,14 @@ void setTelemetryAvailable(bool available);
 // El HUD del juego (y por tanto su mira) se ha dibujado hace un instante.
 bool crosshairVisible();
 
-enum class Live { Atlas, Crosshair, Health, Estimate = Health + 41, Trail = Estimate + 41, HitColor = Trail + 6, FileParticle, Count = FileParticle + 8 };  // Health + vida
+enum class Live { Atlas, Crosshair, Health, Estimate = Health + 41, Trail = Estimate + 41, HitColor = Trail + 6, FileParticle, Nametag = FileParticle + 8, HitboxOther, HitboxSelf, GlintItem, GlintActor, Count };  // Health + vida
+// Tamanos de las ultimas (launcher/shared/telemetry.mjs).
+constexpr int kNametagW = 322;
+constexpr int kNametagH = 46;
+constexpr int kHitbox = 75;
+constexpr int kHitboxSelf = 77;
+constexpr int kGlintItem = 139;
+constexpr int kGlintActor = 141;
 constexpr int kHealthSteps = 41;
 constexpr unsigned kTrails = 6;  // canales de particulas
 // Particulas de cosmeticos por archivos: 512 x (64 + canal), 8 canales.

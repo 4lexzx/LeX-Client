@@ -37,7 +37,11 @@ struct Freeze {
   bool held = false;
   MouseState at{};
   std::int64_t x = 0, y = 0, wheelX = 0, wheelY = 0;
+  // Perspectiva libre: posicion del contador al empezar.
+  bool looking = false;
+  std::int64_t lookX = 0, lookY = 0;
 };
+std::atomic<bool> g_freelook{false};
 std::mutex g_lock;
 std::map<void*, Freeze> g_devices;
 
@@ -101,6 +105,17 @@ bool STDMETHODCALLTYPE mouseDetour(void* self, MouseState* state) {
     return ok;
   }
   f.held = false;
+  const bool look = g_freelook.load();
+  if (look && !f.looking) {
+    f.looking = true;
+    f.lookX = real.x;
+    f.lookY = real.y;
+  } else if (!look && f.looking) {
+    // Lo girado se resta de una vez: el juego ve el movimiento contrario.
+    f.looking = false;
+    f.x += real.x - f.lookX;
+    f.y += real.y - f.lookY;
+  }
   if (stale) state->buttons = 0;
   state->x -= f.x;
   state->y -= f.y;
@@ -109,10 +124,53 @@ bool STDMETHODCALLTYPE mouseDetour(void* self, MouseState* state) {
   return ok;
 }
 
-std::uint32_t STDMETHODCALLTYPE keyCountDetour(void* self) { return blocked(self) ? 0 : g_keyCount(self); }
-std::uint32_t STDMETHODCALLTYPE keyStateDetour(void* self, std::uint32_t count, void* keys) { return blocked(self) ? 0 : g_keyState(self, count, keys); }
-std::uint32_t STDMETHODCALLTYPE keyCountDetour2(void* self) { return blocked(self) ? 0 : g_keyCount2(self); }
-std::uint32_t STDMETHODCALLTYPE keyStateDetour2(void* self, std::uint32_t count, void* keys) { return blocked(self) ? 0 : g_keyState2(self, count, keys); }
+// Pulsaciones de F5 que el cliente hace por ti (perspectiva libre). El juego lee
+// el teclado por GameInput y no ve teclas simuladas de Windows: la tecla se
+// anade a sus lecturas de teclado durante un instante.
+struct KeyState {
+  std::uint32_t scanCode;
+  std::uint32_t codePoint;
+  std::uint8_t virtualKey;
+  bool isDeadKey;
+};
+constexpr int kGetInputKind = 3;  // IGameInputReading
+std::mutex g_tapLock;
+int g_taps = 0;
+bool g_tapDown = false;
+ULONGLONG g_tapUntil = 0;
+
+// F5 pulsado en este instante: 70 ms abajo, 70 ms arriba por pulsacion.
+bool tapNow() {
+  std::lock_guard<std::mutex> lock(g_tapLock);
+  const ULONGLONG now = GetTickCount64();
+  if (now < g_tapUntil) return g_tapDown;
+  if (g_tapDown) {
+    g_tapDown = false;
+    g_tapUntil = now + 70;
+    return false;
+  }
+  if (g_taps > 0) {
+    --g_taps;
+    g_tapDown = true;
+    g_tapUntil = now + 70;
+    return true;
+  }
+  return false;
+}
+bool isKeyboard(void* reading) {
+  return (reinterpret_cast<std::uint32_t(STDMETHODCALLTYPE*)(void*)>(vtable(reading)[kGetInputKind])(reading) & kKeyboard) != 0;
+}
+std::uint32_t withTap(void* self, std::uint32_t count, void* keys, std::uint32_t n) {
+  if (n >= count || keys == nullptr || !isKeyboard(self) || !tapNow()) return n;
+  static_cast<KeyState*>(keys)[n] = KeyState{0x3F, 0, VK_F5, false};
+  return n + 1;
+}
+std::uint32_t extraTap(void* self) { return isKeyboard(self) && tapNow() ? 1 : 0; }
+
+std::uint32_t STDMETHODCALLTYPE keyCountDetour(void* self) { return blocked(self) ? 0 : g_keyCount(self) + extraTap(self); }
+std::uint32_t STDMETHODCALLTYPE keyStateDetour(void* self, std::uint32_t count, void* keys) { return blocked(self) ? 0 : withTap(self, count, keys, g_keyState(self, count, keys)); }
+std::uint32_t STDMETHODCALLTYPE keyCountDetour2(void* self) { return blocked(self) ? 0 : g_keyCount2(self) + extraTap(self); }
+std::uint32_t STDMETHODCALLTYPE keyStateDetour2(void* self, std::uint32_t count, void* keys) { return blocked(self) ? 0 : withTap(self, count, keys, g_keyState2(self, count, keys)); }
 
 // Engancha tambien la clase de las lecturas de teclado si no es la del raton.
 // Hace falta una lectura de teclado: llega con la primera tecla que se pulse.
@@ -166,6 +224,13 @@ bool tryInstall(IUnknown*& input) {
 }
 
 }  // namespace
+
+void setFreelook(bool on) { g_freelook.store(on); }
+
+void tapPerspective(int times) {
+  std::lock_guard<std::mutex> lock(g_tapLock);
+  g_taps += times;
+}
 
 void startGameInputGuard() {
   std::thread([]() {

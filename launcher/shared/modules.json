@@ -139,9 +139,27 @@
   },
   {
     "category": "Visual",
-    "description": "Color de los jugadores al recibir daño",
+    "description": "Color de los jugadores al recibir daño (se aplica al pulsar Jugar en el launcher)",
     "enabled": true,
     "name": "Color de golpe"
+  },
+  {
+    "category": "Visual",
+    "description": "Caja de colisión de los jugadores, como en Java",
+    "enabled": false,
+    "name": "Hitbox"
+  },
+  {
+    "category": "Visual",
+    "description": "Tu nombre con el logo de LeX encima de ti en tercera persona",
+    "enabled": true,
+    "name": "Nombre en F5"
+  },
+  {
+    "category": "Utilidad",
+    "description": "Mantén la tecla para mirar a tu alrededor en tercera persona; al soltarla vuelves a apuntar donde estabas",
+    "enabled": true,
+    "name": "Perspectiva libre"
   },
   {
     "category": "Visual",
@@ -157,8 +175,8 @@
   },
   {
     "category": "Visual",
-    "description": "Menos destello en espadas y armaduras encantadas",
-    "enabled": false,
+    "description": "Fuerza y color del brillo de objetos y armaduras encantadas",
+    "enabled": true,
     "name": "Brillo de encantamiento"
   },
   {
@@ -169,7 +187,7 @@
   },
   {
     "category": "Visual",
-    "description": "Opacidad de la barra y el HUD del juego",
+    "description": "Barra de objetos y corazones más transparentes (se aplica al pulsar Jugar en el launcher)",
     "enabled": false,
     "name": "Interfaz transparente"
   },

@@ -116,6 +116,9 @@ void note(ID3D12Resource* resource) {
         g_hitSerial.fetch_add(1);
       }
     }
+  } else if (w == h && (w == static_cast<UINT>(kGlintItem) || w == static_cast<UINT>(kGlintActor)) && d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+    // El brillo de encantamiento puede llegar con mipmaps: se repinta el nivel 0.
+    noteLive(static_cast<std::size_t>(w == static_cast<UINT>(kGlintItem) ? Live::GlintItem : Live::GlintActor), resource, GetTickCount64());
   } else if (d.MipLevels == 1 && d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
     for (std::size_t i = 0; i < std::size(kLive); ++i) {
       if (w == kLive[i].w && h == kLive[i].h) noteLive(i, resource, GetTickCount64());
@@ -124,6 +127,9 @@ void note(ID3D12Resource* resource) {
       noteLive(static_cast<std::size_t>(Live::Trail) + (h - kTrailH), resource, GetTickCount64());
     }
     if (w == kHitColor && h == kHitColor) noteLive(static_cast<std::size_t>(Live::HitColor), resource, GetTickCount64());
+    if (w == static_cast<UINT>(kNametagW) && h == static_cast<UINT>(kNametagH)) noteLive(static_cast<std::size_t>(Live::Nametag), resource, GetTickCount64());
+    if (w == h && w == static_cast<UINT>(kHitbox)) noteLive(static_cast<std::size_t>(Live::HitboxOther), resource, GetTickCount64());
+    if (w == h && w == static_cast<UINT>(kHitboxSelf)) noteLive(static_cast<std::size_t>(Live::HitboxSelf), resource, GetTickCount64());
     if (w == static_cast<UINT>(kFileParticleW) && h >= static_cast<UINT>(kFileParticleH) && h < kFileParticleH + kFileParticles) {
       noteLive(static_cast<std::size_t>(Live::FileParticle) + (h - kFileParticleH), resource, GetTickCount64());
     }

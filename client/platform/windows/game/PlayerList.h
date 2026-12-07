@@ -28,6 +28,9 @@ class PlayerList {
   // Busca y refresca mientras se siga llamando (cada fotograma con el modulo activo).
   void touch();
   std::vector<OnlinePlayer> snapshot() const;
+  // Tu gamertag (la "GamertagHint" que guarda el juego). Vacio hasta que se
+  // encuentra: la primera llamada lanza la busqueda en segundo plano.
+  static std::string ownGamertag();
 
  private:
   PlayerList() = default;
