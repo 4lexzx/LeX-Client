@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 
 /**
@@ -69,6 +70,14 @@ final class PackInstaller {
         collect("lex/combos/" + kill + "__" + death, "", files);
         files.put("textures/lex/atlas.png", png(atlas(loadout)));
         channels(loadout, files);
+        // El HUD de telemetria solo lo lee la DLL de PC; en Android no hay DLL y
+        // ese UI puede cerrar el juego al abrir los ajustes dentro de un mundo.
+        // Se quita junto con sus texturas (nada mas las usa). La mira se conserva.
+        files.remove("ui/hud_screen.json");
+        Iterator<String> it = files.keySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().startsWith("textures/lex/n/")) it.remove();
+        }
         return files;
     }
 
