@@ -9,7 +9,8 @@ use lex_cosmetics::draw::View;
 use lex_cosmetics::model::{Face, Model, Paint, Picture, V3};
 use lex_cosmetics::sparks::{TRAILS, art};
 use lex_cosmetics::pets::{self, Pet, brain::{Act, Nature}, rig::{COUNT, WING}};
-use lex_cosmetics::stage::{Doing, Portrait, Skin, Stage};
+use lex_cosmetics::paint::mix;
+use lex_cosmetics::stage::{Doing, Portrait, Skin, Stage, standing};
 use lex_cosmetics::wings;
 
 /// Alguien con unas alas puestas y, detrás, una capa.
@@ -144,6 +145,25 @@ fn main() {
                 for i in 0..catalog::of(slot).len() {
                     cells.push(Portrait::new(slot, i, false, [cw, ch]).unwrap().draw());
                 }
+            }
+        }
+        // El del inicio del juego, con sus piezas una encima de otra.
+        "inicio" => {
+            (cw, ch, across) = (288, 528, 6);
+            let pieces = standing(&skin, [cw, ch], 12);
+            for p in &pieces {
+                println!("{:?} {:?} x{}", p.at, p.size, p.frames.len());
+            }
+            for k in 0..6 {
+                let mut out = Picture::new(cw, ch);
+                for p in &pieces {
+                    let f = &p.frames[(p.frames.len() - 1) * k / 5];
+                    for (i, c) in f.px.iter().enumerate().filter(|c| c.1[3] > 0) {
+                        let to = &mut out.px[(p.at[1] + i / f.w) * cw + p.at[0] + i % f.w];
+                        *to = if c[3] == 255 || to[3] == 0 { *c } else { mix(*to, *c, f32::from(c[3]) / 255.0) };
+                    }
+                }
+                cells.push(out);
             }
         }
         // La tarjeta de una mascota, en grande, y lo que hace mientras se mira.

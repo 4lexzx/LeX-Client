@@ -216,13 +216,14 @@ fn png(p: &Picture) -> Vec<u8> {
 }
 
 /// Todos los archivos del paquete.
-pub fn build(base: Base, layers: &[Layer], vanilla: &Vanilla, wearing: &Wearing, version: u32) -> Files {
+pub fn build(base: Base, layers: &[Layer], vanilla: &Vanilla, wearing: &Wearing, start: &crate::start::Look, version: u32) -> Files {
     let (mut files, own) = ours(wearing);
     files.insert(OWN.into(), note(&own, layers));
     files.extend(dress(base, &own, layers, vanilla));
     for (name, j) in crate::chat::files(vanilla) {
         files.insert(name, text(&j));
     }
+    files.extend(crate::start::files(start));
     files.insert("pack_icon.png".into(), include_bytes!("../../lex-ui/assets/logo.png").to_vec());
     stamp(&mut files, version);
     files

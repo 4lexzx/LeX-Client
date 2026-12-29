@@ -55,7 +55,7 @@ impl Work {
         let status = Arc::new(Mutex::new(Status { stage: Stage::Missing, note: None, version: None, speed: None, pending: Own::load().pending, can_restore: false, facts: Vec::new(), checks: Vec::new(), keys: GameKeys::default(), entered: 0 }));
         let (jobs, inbox) = channel();
         let shared = status.clone();
-        let mut w = Worker { status: shared, ctx, game: None, looked: None, running: None, seen: None };
+        let mut w = Worker { status: shared, ctx, game: None, looked: None, running: None, seen: None, opened: None };
         // Lo primero que se ve ya es lo de verdad.
         w.find();
         w.look();
@@ -79,6 +79,8 @@ struct Worker {
     running: Option<Running>,
     /// Cuándo cambiaron por última vez los gráficos del juego.
     seen: Option<(Option<SystemTime>, bool)>,
+    /// Cuándo se abrió el juego desde aquí, hasta comprobar que sigue con sus paquetes.
+    opened: Option<Instant>,
 }
 
 impl Worker {
@@ -148,6 +150,12 @@ impl Worker {
             });
         }
         let Some(game) = &self.game else { return };
+        if stage == Stage::Active && self.opened.is_some_and(|t| t.elapsed() > Duration::from_secs(12)) {
+            self.opened = None;
+            if !install::is_first(game) {
+                self.say(false, "Minecraft se quitó los paquetes al abrirse: le pasa si la vez anterior se cerró mientras cargaba. Ciérralo y pulsa JUGAR otra vez.");
+            }
+        }
         let options = game.current().map(|h| h.join("minecraftpe").join("options.txt"));
         let now = (options.and_then(|o| std::fs::metadata(o).ok()?.modified().ok()), stage == Stage::Active);
         if self.seen.is_none() || self.seen != Some(now) {
@@ -197,7 +205,7 @@ impl Worker {
             None => {
                 self.settle();
                 self.busy("Preparando tus cosméticos", 0.16);
-                if let Err(e) = install::run_if_needed(game, &data::wearing(), &data::who()) {
+                if let Err(e) = install::run_if_needed(game, &data::wearing(), &data::start(game), &data::who()) {
                     return self.say(false, format!("No se pudieron poner los cosméticos: {e}"));
                 }
                 self.busy("Abriendo Minecraft", 0.42);
@@ -234,6 +242,7 @@ impl Worker {
         }
         self.busy("Listo", 1.0);
         self.running = Running::new(pid);
+        self.opened = Some(Instant::now());
         self.change(|s| {
             s.stage = Stage::Active;
             s.entered += 1;

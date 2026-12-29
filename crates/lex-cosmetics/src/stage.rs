@@ -190,6 +190,8 @@ pub struct Stage {
     pub focus: Option<Slot>,
     /// Hacia dónde mira la cabeza: cabeceo y giro.
     pub nod: [f32; 2],
+    /// Por dónde va de una respiración, de 0 a 1, en vez de seguir el reloj.
+    breath: Option<f32>,
     canvas: Canvas,
     quads: Vec<Quad>,
     sprites: Vec<Sprite>,
@@ -211,7 +213,7 @@ impl Stage {
         let script = motion::each_frame().iter().chain(&capes::physics()).filter_map(|l| Script::new(l, &mut names).ok()).collect();
         let body = Stage::person(skin);
         let red = red(&body.1);
-        Stage { names, values, script, body, worn: Vec::new(), friend: None, shows: Vec::new(), red, now: Doing::default(), time: 0.0, moved: 0.0, go: 0.0, lean: 0.0, lie: 0.0, height: 0.0, facing: 0.0, middle: [0.0; 3], light: 0.2, look: [0.0; 2], focus: None, nod: [0.0; 2], canvas: Canvas::default(), quads: Vec::new(), sprites: Vec::new() }
+        Stage { names, values, script, body, worn: Vec::new(), friend: None, shows: Vec::new(), red, now: Doing::default(), time: 0.0, moved: 0.0, go: 0.0, lean: 0.0, lie: 0.0, height: 0.0, facing: 0.0, middle: [0.0; 3], light: 0.2, look: [0.0; 2], focus: None, nod: [0.0; 2], breath: None, canvas: Canvas::default(), quads: Vec::new(), sprites: Vec::new() }
     }
     fn person(skin: &Skin) -> (Model, Sheet, Figure) {
         let (model, sheet) = body::player(&skin.picture, skin.slim);
@@ -374,7 +376,10 @@ impl Stage {
         let (go, lean, lie, nod) = (self.go, self.lean, self.lie, self.nod);
         let swing = (self.moved * 38.17_f32.to_radians()).cos() * go * 62.0;
         // De pie los brazos respiran.
-        let (calm, rock) = ((self.time * 1.8).sin() * 1.6 + 1.6, (self.time * 1.34).sin() * 2.2);
+        let (calm, rock) = match self.breath.map(|t| (t * std::f32::consts::PI).cos()) {
+            Some(c) => (1.6 - c * 1.6, c * -2.2),
+            None => ((self.time * 1.8).sin() * 1.6 + 1.6, (self.time * 1.34).sin() * 2.2),
+        };
         // Nadando a crol: cada brazo da la vuelta entera, uno tras otro.
         let stroke = (self.moved * 95.0) % 360.0;
         let kick = (self.moved * 5.5).sin() * 24.0;
@@ -724,6 +729,64 @@ pub fn mannequin(skin: &Skin, size: [usize; 2]) -> Picture {
     s.draw(view, size[0], size[1], 3)
 }
 
+/// Una pieza del personaje: dónde va y sus dibujos, que se pasan del primero al último
+/// y otra vez hacia atrás.
+pub struct Cutout {
+    pub at: [usize; 2],
+    pub size: [usize; 2],
+    /// Los segundos que tarda en pasarlos una vez.
+    pub lasts: f32,
+    pub frames: Vec<Picture>,
+}
+
+/// Las piezas de quien espera de pie, de atrás a delante, y los segundos que tarda
+/// cada una en moverse de un lado a otro. Los brazos van a la par.
+const STANDING: [(&[&str], f32); 4] = [(&["rightArm"], 2.0), (&["body", "rightLeg", "leftLeg"], 0.0), (&["leftArm"], 2.0), (&["head"], 3.4)];
+/// Dibujos por segundo, y lo que pueden medir todos los de una pieza en fila.
+const SMOOTH: f32 = 18.0;
+const WIDEST: usize = 16384;
+
+/// Una skin sola que respira y mira a los lados, para ponerla donde solo caben imágenes.
+/// Va en piezas: así basta con repetir lo que se mueve. Los sitios y los tamaños son
+/// múltiplos de `snap`, y `size` también tiene que serlo.
+pub fn standing(skin: &Skin, size: [usize; 2], snap: usize) -> Vec<Cutout> {
+    let mut whole = waiting(skin, 0.5);
+    whole.build();
+    let view = View::around(&whole.quads, -28.0, -9.0, size[0] as f32 * 0.9, size[1] as f32 * 0.96);
+    let piece = |(parts, lasts): (&[&str], f32)| {
+        let mut s = Stage::new(skin);
+        // Ninguna pieza pasa de tres cuartos del ancho.
+        let count = ((lasts * SMOOTH) as usize).clamp(1, WIDEST * 4 / 3 / size[0]);
+        s.bust(parts);
+        let all: Vec<Picture> = (0..count).map(|i| {
+            wait(&mut s, if count > 1 { i as f32 / (count - 1) as f32 } else { 0.5 });
+            s.draw(view, size[0], size[1], 4)
+        }).collect();
+        // Lo que ocupa en alguno de ellos.
+        let (mut low, mut high) = (size, [0; 2]);
+        for (i, _) in all.iter().flat_map(|p| p.px.iter().enumerate()).filter(|p| p.1[3] > 0) {
+            for (k, v) in [i % size[0], i / size[0]].into_iter().enumerate() {
+                (low[k], high[k]) = (low[k].min(v), high[k].max(v + 1));
+            }
+        }
+        let at = low.map(|v| v / snap * snap);
+        let wide: [usize; 2] = std::array::from_fn(|k| high[k].max(at[k] + 1).next_multiple_of(snap) - at[k]);
+        let cut = |p: &Picture| Picture { w: wide[0], h: wide[1], px: (0..wide[1]).flat_map(|y| (0..wide[0]).map(move |x| (x, y))).map(|(x, y)| p.at(at[0] + x, at[1] + y)).collect() };
+        Cutout { at, size: wide, lasts, frames: all.iter().map(cut).collect() }
+    };
+    STANDING.into_iter().map(piece).collect()
+}
+/// Por dónde va: los brazos se separan y la cabeza pasa de mirar a un lado a mirarte.
+fn wait(s: &mut Stage, t: f32) {
+    let ease = 0.5 - 0.5 * (t * std::f32::consts::PI).cos();
+    (s.light, s.breath, s.nod) = (0.35, Some(t), [3.0 - ease * 4.0, 11.0 - ease * 24.0]);
+}
+fn waiting(skin: &Skin, t: f32) -> Stage {
+    let mut s = Stage::new(skin);
+    wait(&mut s, t);
+    s
+}
+
 /// Lo que alguna vista tiene puesto ahora mismo: otra que lo pida no lo rehace.
 static ALIVE: LazyLock<Mutex<HashMap<(Slot, usize), Weak<Built>>>> = LazyLock::new(Mutex::default);
 
@@ -894,6 +957,48 @@ mod tests {
         assert_eq!(look(Some(Slot::Hit)), [true, false]);
         assert_eq!(look(Some(Slot::Kill)), [true, true]);
         assert_eq!(look(None), [false, false]);
+    }
+
+    /// Las piezas del que espera, una encima de otra, son el personaje entero; y de un
+    /// dibujo al siguiente se mueven tan poco que no se nota el salto.
+    #[test]
+    fn the_pieces_make_the_whole() {
+        let (skin, size) = (Skin::default(), [96, 176]);
+        let pieces = standing(&skin, size, 4);
+        assert_eq!(pieces.len(), STANDING.len());
+        // También en una pantalla enorme caben todos en fila.
+        for p in standing(&skin, [96 * 6, 176 * 6], 24) {
+            assert!(p.size[0] * p.frames.len() <= WIDEST && (p.lasts == 0.0 || p.frames.len() > 24), "{:?} x{}", p.size, p.frames.len());
+        }
+        let mut whole = waiting(&skin, 0.5);
+        whole.build();
+        let view = View::around(&whole.quads, -28.0, -9.0, size[0] as f32 * 0.9, size[1] as f32 * 0.96);
+        for t in [0.0, 1.0] {
+            let mut out = Picture::new(size[0], size[1]);
+            for p in &pieces {
+                assert!(p.at.iter().chain(&p.size).all(|v| v % 4 == 0), "{:?} {:?}", p.at, p.size);
+                assert!((0..2).all(|k| p.at[k] + p.size[k] <= size[k]), "{:?} {:?}", p.at, p.size);
+                let f = &p.frames[((p.frames.len() - 1) as f32 * t) as usize];
+                assert_eq!([f.w, f.h], p.size);
+                for (i, c) in f.px.iter().enumerate().filter(|c| c.1[3] > 0) {
+                    let to = &mut out.px[(p.at[1] + i / f.w) * size[0] + p.at[0] + i % f.w];
+                    let a = c[3];
+                    *to = if a == 255 || to[3] == 0 { *c } else { paint::mix(*to, *c, f32::from(a) / 255.0) };
+                }
+            }
+            let real = waiting(&skin, t).draw(view, size[0], size[1], 4);
+            let bad = out.px.iter().zip(&real.px).filter(|(a, b)| a[3] > 200 && b[3] > 200 && (0..3).any(|k| a[k].abs_diff(b[k]) > 40)).count();
+            assert!(bad < 260, "{bad} puntos distintos en {t}");
+            // Nada se corta por los bordes.
+            assert!((0..size[1]).all(|y| real.at(0, y)[3] == 0 && real.at(size[0] - 1, y)[3] == 0));
+        }
+        for p in pieces.iter().filter(|p| p.frames.len() > 1) {
+            // Lo que cambia el contorno, en puntos enteros.
+            let moved = |a: &Picture, b: &Picture| a.px.iter().zip(&b.px).map(|(a, b)| u32::from(a[3].abs_diff(b[3]))).sum::<u32>() / 255;
+            let most = p.frames.windows(2).map(|w| moved(&w[0], &w[1])).max().unwrap();
+            let all = moved(&p.frames[0], p.frames.last().unwrap());
+            assert!(all > 40 && most * 8 < all, "{:?}: {all} en total y {most} de una vez", p.size);
+        }
     }
 
     #[test]

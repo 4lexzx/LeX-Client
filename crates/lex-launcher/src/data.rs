@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use lex_cosmetics::catalog::{self, Slot};
 use lex_cosmetics::stage::Skin;
+use lex_pack::start::{Java, Look, Worn};
 use lex_ui::closet::Dress;
 use serde_json::{Map, Value as Json, json};
 
@@ -64,6 +65,36 @@ impl Own {
 /// Lo que llevas puesto, por ranuras.
 pub fn wearing() -> lex_pack::build::Wearing {
     read(&dir().join("loadout.json")).into_iter().filter_map(|(k, v)| if v.is_null() { Some((k, None)) } else { Some((k, Some(v.as_str()?.to_string()))) }).collect()
+}
+
+/// Cómo quieres el inicio del juego.
+pub fn start(game: &lex_pack::Game) -> Look {
+    // Leerlo a mano: si el archivo está dañado, apartarlo le toca al cliente.
+    let raw = std::fs::read(dir().join("client.json")).ok().and_then(|b| serde_json::from_slice(lex_core::config::strip_bom(&b)).ok());
+    let config = raw.map(lex_core::Config::from_json).unwrap_or_default();
+    let m = config.module("Inicio estilo Java");
+    let offset = game.current().and_then(|h| lex_pack::Game::options(&h).get("gfx_guiscale_offset")?.parse().ok()).unwrap_or(0);
+    Look {
+        java: m.enabled.then(|| Java::new(screen(), offset, m.choice("Tamaño") as i32 - 1, m.on("Tu personaje"))),
+        // Si es de la tienda del juego, como se vio la última vez.
+        skin: crate::skins::current(game).or_else(|| skin().map(|s| Skin::clone(&s))).map(Worn),
+    }
+}
+
+/// Lo que mide tu pantalla, en puntos de verdad.
+fn screen() -> [u32; 2] {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumDisplaySettingsW(device: *const u16, which: u32, out: *mut u32) -> i32;
+    }
+    const NOW: u32 = u32::MAX;
+    // Una ficha de 220 letras: lo que ocupa va en la 68, y la pantalla en la 172.
+    let mut mode = [0u32; 55];
+    mode[17] = 220;
+    match unsafe { EnumDisplaySettingsW(std::ptr::null(), NOW, mode.as_mut_ptr()) } {
+        0 => [1920, 1080],
+        _ => [mode[43], mode[44]].map(|v| v.max(1)),
+    }
 }
 
 pub fn dress(skin: Option<Arc<Skin>>) -> Dress {

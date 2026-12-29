@@ -29,7 +29,7 @@ fn order(args: &[String]) -> Option<Result<String, String>> {
             Some(
                 lex_pack::Game::find()
                     .ok_or("no se encuentra Minecraft".to_string())
-                    .and_then(|g| lex_pack::install::run(&g, &data::wearing()))
+                    .and_then(|g| lex_pack::install::run(&g, &data::wearing(), &data::start(&g)))
                     .map(|r| format!("{} archivos, {} cambiados, sobre {:?}, en {:.1} s", r.files, r.changed, r.based_on, clock.elapsed().as_secs_f32())),
             )
         }

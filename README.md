@@ -12,6 +12,8 @@ Dentro del juego:
 - **Editar HUD** mueve cada elemento con el ratón. El tamaño se cambia tirando de una esquina.
 - **TAB** enseña la lista de jugadores de tu partida.
 
+El inicio de Minecraft es como el de Java, con tu skin al lado de los botones. Si prefieres el del juego, apaga el módulo **Inicio estilo Java**.
+
 El HUD solo se ve dentro de un mundo o de un servidor, como en los clientes de Java.
 
 Con `LeX Client.exe --jugar` se entra directamente, por ejemplo desde un acceso directo.

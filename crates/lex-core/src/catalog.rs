@@ -304,6 +304,10 @@ fn visual_modules(add: &mut dyn FnMut(Builder)) {
         toggle("Tu estela", true).label("Quitar tu estela").help("Las pisadas y lo que dejas al pasar. Las auras solo se ven en F5"),
         toggle("Tus pociones", true).label("Quitar las de tus pociones").help("Los remolinos de los efectos. Los demás te los siguen viendo"),
     ]).words("sin partículas auras pisadas fuego efectos remolinos burbujas potion particles first person"));
+    add(module("Inicio estilo Java", Visual, "El menú de inicio como el de Java, con tu personaje al lado. El cambio se ve al abrir otra vez el juego desde el launcher").on().with(vec![
+        choice("Tamaño", 1, &["Pequeño", "Normal", "Grande"]),
+        toggle("Tu personaje", true).help("Con tu skin y tus cosméticos. Arrástralo para girarlo"),
+    ]).words("menú principal título un jugador multijugador quick skin texture pack interfaz pantalla"));
     add(module("Interfaz transparente", Visual, "La barra de objetos y el resto del HUD del juego, más transparentes").with(vec![slider("Opacidad", 0.6, 0.1, 1.0, 0.05, "")]).game(&[From("gfx_interface_opacity", "Opacidad", 1.0)]));
     add(module("Chat", Visual, "Tamaño de la letra y fondo del chat").with(vec![slider("Fondo", 0.3, 0.0, 1.0, 0.05, ""), slider("Letra", 12.0, 8.0, 24.0, 1.0, "").label("Tamaño de letra")]).game(&[From("gfx_chat_background_opacity", "Fondo", 1.0), From("chat_font_size", "Letra", 1.0)]).words("mensajes"));
     add(module("Sin ayudas", Visual, "Quita los consejos y los nombres de teclas de la pantalla").game(&[Fixed("gfx_hide_tooltips", 1.0), Fixed("game_tips_enabled", 0.0), Fixed("show_control_tips", 0.0)]).words("tooltips consejos tutorial"));

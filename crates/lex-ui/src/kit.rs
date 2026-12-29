@@ -191,6 +191,7 @@ pub fn module_icon(id: &str) -> char {
         "Sin mano" => '\u{E57E}',
         "Sin mareos" => '\u{E7BA}',
         "Primera persona limpia" => '\u{E954}',
+        "Inicio estilo Java" => '\u{E2C2}',
         "Interfaz transparente" => '\u{E566}',
         "Zoom" => '\u{E310}',
         "Perspectiva libre" => '\u{E7A4}',

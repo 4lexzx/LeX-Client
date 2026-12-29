@@ -121,6 +121,14 @@ fn set_arms(profile: &Path, slim: bool) -> io::Result<()> {
     save(profile, text.as_bytes())
 }
 
+/// La skin que se verá en el juego, si es una propia.
+pub fn current(game: &Game) -> Option<Skin> {
+    let w = worn(&game.current()?)?;
+    let mut s = read_skin(&w.file)?;
+    s.slim = w.profile.and_then(|p| arms(&p)).unwrap_or(s.slim);
+    Some(s)
+}
+
 /// Un nombre que valga para un archivo.
 fn tidy(name: &str) -> String {
     let clean: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|_".contains(c) { ' ' } else { c }).collect();

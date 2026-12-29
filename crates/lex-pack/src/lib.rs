@@ -14,6 +14,7 @@ pub mod panorama;
 pub mod source;
 pub mod sparks;
 pub mod speed;
+pub mod start;
 
 pub use image::Image;
 pub use source::{Game, Layer, Vanilla};
