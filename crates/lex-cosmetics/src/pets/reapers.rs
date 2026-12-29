@@ -6,10 +6,9 @@ use super::kit::*;
 use super::rig::*;
 use super::{Pet, beats, pet, shines, temper};
 use crate::craft::{P2, Plane, curve, inside, near};
-use crate::model::{Face, Model, Paint, Rgba, V3};
+use crate::model::{Face, Model, Paint, Rgba, Spot, V3};
 use crate::paint::{CLEAR, Ramp, brush, chance, cloud, lit, rgb};
 
-const SHROUD: Ramp = Ramp([0x0C111F, 0x161E33, 0x222D4B, 0x31416A, 0x4E669F, 0xA2C1F4]);
 const PITCH: Ramp = Ramp([0x040407, 0x08080D, 0x0E0E15, 0x16161F, 0x24242F, 0x3A3A49]);
 const SPIRIT: Ramp = Ramp([0x1273A6, 0x1C9CCF, 0x35C4EC, 0x6FE0F8, 0xB9F4FE, 0xFFFFFF]);
 const SHAFT: Ramp = Ramp([0x1E1016, 0x311B25, 0x472A37, 0x5F3B4A, 0x7F5464, 0xB07F8E]);
@@ -75,83 +74,144 @@ fn smoke_edge(u: f32, v: f32, waves: f32, seed: u32, r: Ramp) -> Rgba {
     if v > step { CLEAR } else if v > step - 0.12 { r.at(0.62) } else { r.at(0.42 - v * 0.3 + (chance((u * 60.0) as i32, (v * 7.0) as i32, seed) - 0.5) * 0.12) }
 }
 
+// --- paños ---
+
+/// Paño casi negro y liso, con un pliegue de vez en cuando.
+fn sable(r: Ramp, seed: u32) -> Paint {
+    brush(move |s| {
+        let side = match s.face {
+            Face::Up => 0.12,
+            Face::Down => -0.2,
+            Face::East | Face::West => -0.08,
+            _ => 0.0,
+        };
+        let (x, y) = (s.x / 2, s.y / 2);
+        let fold = cloud(x as f32 * 0.55 + s.face as i32 as f32 * 7.0, y as f32 * 0.09, seed) - 0.5;
+        r.at(0.3 + side + fold * 0.34)
+    })
+}
+/// El mismo paño con el canto perfilado, apenas más claro.
+fn edged(r: Ramp, seed: u32, light: f32) -> Paint {
+    let cloth = sable(r, seed);
+    brush(move |s| {
+        let (x, y, w, h) = (s.x / 2, s.y / 2, (s.w + 1) / 2, (s.h + 1) / 2);
+        let line = if w.min(h) < 3 { y == 0 } else { x == 0 || y == 0 || x == w - 1 || y == h - 1 };
+        if line && s.face != Face::Down && chance(x + s.face as i32 * 31, y, seed) > 0.12 { r.at(0.7 + light) } else { cloth(s) }
+    })
+}
+/// Un listón cuyo perfil claro solo corre a lo largo, sin marcar las juntas: por los
+/// lados (`axis` 0) o por arriba (1).
+fn piped(r: Ramp, seed: u32, axis: usize, light: f32) -> Paint {
+    let cloth = sable(r, seed);
+    brush(move |s| {
+        let (x, y, w) = (s.x / 2, s.y / 2, (s.w + 1) / 2);
+        let line = match (s.face, axis) {
+            (Face::Up, 1) => true,
+            (Face::North | Face::South, 0) => x == 0 || x == w - 1,
+            (Face::North | Face::South, _) => y == 0,
+            _ => false,
+        };
+        if line { r.at(0.7 + light) } else { cloth(s) }
+    })
+}
+
 // --- la Muerte ---
 
-const DEATH: Beast = Beast { core: [0.0, 7.4], neck: [[0.0, 8.8], [0.1, 9.1], [0.2, 9.4], [0.2, 9.6]], jaw: [2.4, 10.9], tail: [0.0, 6.4], link: 1.5, deep: 25.0, size: 1.0, ..PLAIN };
+const DEATH: Beast = Beast { core: [0.0, 13.0], neck: [[0.8, 19.0], [1.4, 19.5], [2.0, 19.9], [2.6, 20.3]], jaw: [4.4, 20.6], tail: [0.0, 12.0], link: 2.8, deep: 35.0, size: 0.8, ..PLAIN };
+const SHROUD: Ramp = Ramp([0x06080F, 0x0A0E1A, 0x101728, 0x18223A, 0x2C3D62, 0x6B8AC4]);
 
 fn death() -> Model {
     let mut m = robed(&DEATH);
-    let (cloth, dark) = (drape(SHROUD, 3), slab_by(PITCH, 5, 0.16, 0.0));
+    let cloth = |seed: u32| sable(SHROUD, seed);
+    let torn = |from: f32, to: f32, every: f32, seed: u32| rags(SHROUD, from, to, every, seed);
 
-    // Pecho y una túnica abierta por delante, que se abre hacia abajo.
-    let open = |r: Ramp, seed: u32, wide: f32| {
-        over(drape(r, seed), move |s| (s.face == Face::North && s.at[0].abs() < wide).then(|| if s.at[0].abs() > wide - 0.26 { r.at(0.66) } else { rgb(0x030306) }))
-    };
+    // Encorvada: el pecho echado hacia delante y la joroba por encima de la nuca.
     let c = of(&mut m, "petCuerpo");
-    c.block([0.0, 7.7, 0.1], [5.0, 3.4, 3.6], &open(SHROUD, 3, 0.7));
-    // Esclavina de hombro a hombro, con el borde roto.
-    c.block([0.0, 8.7, 0.2], [6.9, 1.5, 4.9], &cloth);
-    c.cube([-3.55, 6.5, -2.4], [7.1, 2.2, 5.2], &rags(SHROUD, 8.0, 6.5, 0.9, 21));
+    c.block([0.0, 13.4, 0.3], [4.4, 3.6, 3.4], &cloth(3));
+    tilted(c, [0.0, 16.8, 0.0], [5.2, 5.4, 4.0], [16.0, 0.0, 0.0], &cloth(4));
+    tilted(c, [0.0, 19.4, -0.1], [5.6, 2.6, 4.6], [24.0, 0.0, 0.0], &cloth(5));
+    tilted(c, [0.0, 20.2, 0.9], [3.6, 1.8, 3.0], [34.0, 0.0, 0.0], &cloth(6));
+    c.block([0.0, 13.2, -1.6], [2.0, 5.0, 0.3], &dot(rgb(0x020306)));
+    for k in [1.0, -1.0] {
+        // Hombros en punta, y la esclavina rota por capas.
+        bar(c, [1.4 * k, 20.4, -0.2], [4.9 * k, 18.6, -1.0], 1.7, 3.8, 0.2, &piped(SHROUD, 7, 0, 0.0));
+        bar(c, [4.6 * k, 18.9, -0.9], [6.0 * k, 19.3, -0.3], 0.9, 1.5, 0.1, &cloth(8));
+        for (x, y, z, w, long, lean) in [(3.9, 18.2, -0.6, 3.6, 5.4, 16.0), (3.2, 18.6, 0.9, 3.4, 7.0, 9.0)] {
+            c.cube([x * k - w / 2.0, y - long, z - 2.0], [w, long, 4.0], &torn(y - long * 0.45, y - long + 0.1, 0.8, 11 + long as u32)).spun([x * k, y, z], [6.0, 0.0, lean * k]);
+        }
+    }
+    // Lo que cuelga por la espalda, largo y deshecho.
+    c.cube([-2.9, 9.4, 1.5], [5.8, 10.4, 1.0], &torn(13.6, 9.5, 1.0, 15)).spun([0.0, 19.6, 1.9], [-9.0, 0.0, 0.0]);
+
+    // La túnica: cuatro vueltas de paño, cada una más ancha y montada en la de abajo,
+    // todas acabadas en jirones. Por la raja de delante no se ve nada.
     for i in 0..4 {
-        let (w, y) = (5.3 + i as f32 * 0.42, 6.4 - 1.5 * i as f32);
+        let (n, y) = (i as f32, DEATH.tail[1] - DEATH.link * i as f32);
+        let (w, deep) = (4.8 + n * 1.25, 3.8 + n * 1.05);
+        let (long, last) = (if i < 3 { 4.6 } else { 4.4 }, i == 3);
         let b = of(&mut m, &format!("petFalda{i}"));
-        let deep = 3.9 + i as f32 * 0.34;
-        if i < 3 {
-            b.cube([-w / 2.0, y - 1.9, 0.1 - deep / 2.0], [w, 2.3, deep], &open(SHROUD, 7 + i as u32, 0.8 + i as f32 * 0.12));
-        } else {
-            b.cube([-w / 2.0, y - 3.1, 0.1 - deep / 2.0], [w, 3.4, deep], &rags(SHROUD, y - 0.7, y - 3.0, 0.75, 33));
-            b.cube([-w / 2.0 + 0.7, y - 2.6, 0.8 - deep / 2.0], [w - 1.4, 2.8, deep - 1.4], &rags(PITCH, y - 0.9, y - 2.6, 0.6, 35));
+        b.cube([-w / 2.0 + 0.5, y - long + 0.6, 0.3 - deep / 2.0 + 0.5], [w - 1.0, long, deep - 1.0], &if last { rags(PITCH, y - 1.0, y - long + 0.7, 0.7, 23) } else { sable(PITCH, 21 + i as u32) });
+        b.cube([-w / 2.0, y - long, 0.3 - deep / 2.0], [w, long + 0.7, deep], &torn(y - long * if last { 0.16 } else { 0.5 }, y - long + 0.1, 0.9, 25 + i as u32));
+        // Dos tiras sueltas por delante que dejan la raja en medio.
+        for k in [1.0, -1.0] {
+            let x = (0.75 + w * 0.16) * k;
+            b.cube([x - w * 0.15, y - long - 0.3, -deep / 2.0 - 0.1], [w * 0.3, long + 0.9, 0.4], &torn(y - long * 0.55, y - long - 0.2, 0.7, 31 + i as u32)).spun([x, y, -deep / 2.0], [-5.0, 0.0, 3.0 * k]);
+            b.cube([(w / 2.0 + 0.1) * k - 0.2, y - long - 0.2, 0.3 - deep * 0.34], [0.4, long + 0.7, deep * 0.68], &torn(y - long * 0.55, y - long - 0.1, 0.8, 35 + i as u32)).spun([w / 2.0 * k, y, 0.3], [0.0, 0.0, 5.0 * k]);
         }
+        b.block([0.0, y - long * 0.4, -deep / 2.0 + 0.24], [1.5 + n * 0.2, long * 0.9, 0.16], &dot(rgb(0x020306)));
     }
 
-    // La capucha: un cubo enorme con el hueco de la cara hundido.
-    let hood = slab(SHROUD, 13);
-    let c = of(&mut m, "petCabeza");
-    c.block([0.0, 13.7, 0.7], [8.4, 8.6, 7.2], &hood);
+    // La capucha: pequeña, a dos aguas, con el pico echado sobre la cara. Un sexto de
+    // su altura, como la de un adulto.
+    let c = of(&mut m, "petCabeza").scales("0.86");
+    c.block([0.0, 21.9, -3.4], [3.2, 3.6, 3.4], &dot(rgb(0x010103)));
     for k in [1.0, -1.0] {
-        c.block([3.25 * k, 13.5, -3.6], [1.9, 8.2, 1.6], &hood);
-        // Escalones del arco.
-        c.block([2.0 * k, 16.1, -3.5], [1.0, 1.4, 1.4], &hood);
-        c.block([2.95 * k, 9.7, -2.9], [2.3, 1.2, 2.0], &rags(SHROUD, 10.0, 9.1, 0.7, 44));
+        bar(c, [1.8 * k, 20.2, -4.0], [2.0 * k, 22.6, -4.0], 0.8, 4.9, 0.2, &cloth(41));
+        bar(c, [2.0 * k, 22.4, -4.0], [0.0, 24.6, -4.0], 0.8, 5.2, 0.25, &cloth(42));
+        // El marco, y el pico.
+        bar(c, [1.5 * k, 20.0, -6.4], [1.8 * k, 22.5, -6.7], 0.9, 0.8, 0.1, &piped(SHROUD, 43, 0, 0.0));
+        bar(c, [1.8 * k, 22.3, -6.7], [0.0, 24.5, -7.3], 0.9, 1.0, 0.25, &piped(SHROUD, 44, 0, 0.0));
+        tilted(c, [1.4 * k, 21.7, -1.5], [1.8, 3.9, 0.9], [0.0, 30.0 * k, 0.0], &cloth(45));
     }
-    c.block([0.0, 17.25, -3.6], [8.4, 1.5, 1.6], &hood);
-    // El pico de la capucha, a escalones, que cae por detrás.
-    c.block([0.0, 18.5, 0.6], [6.4, 1.3, 5.8], &hood);
-    tilted(c, [0.0, 19.3, 2.0], [3.8, 1.7, 4.4], [-9.0, 0.0, 0.0], &hood);
-    tilted(c, [0.0, 18.7, 4.9], [2.4, 1.6, 2.6], [-36.0, 0.0, 0.0], &hood);
-    // Dentro, una calavera que apenas se adivina.
-    let face = art(
-        Face::North,
-        &["..........", ".aabbbbaa.", "abbccccbba", "abccccccba", "akkkcckkka", "akkkcckkka", "abccaaccba", ".abckkcba.", "..abccba.."],
-        [('a', rgb(0x0B0B12)), ('b', rgb(0x12121C)), ('c', rgb(0x1B1B28)), ('k', rgb(0x030306))],
-        dot(rgb(0x050509)),
-    );
-    c.block([0.0, 13.6, -2.95], [5.4, 6.4, 0.5], &face);
-    let eye = brush(|s| if s.edge() && s.w > 3 { lit(0x9E0E0A) } else if s.y < s.h / 2 { lit(BLOOD[0]) } else { lit(BLOOD[1]) });
-    stare(&mut m, "", [1.35, 13.9, -3.35], [1.25, 1.25, 0.5], [0.0, 0.0, -9.0], &eye, &dot(rgb(0x0B0B12)));
-    // La mandíbula: al abrirse asoma una luz fría.
-    let b = of(&mut m, "petBoca");
-    b.block([0.0, 10.75, -2.95], [2.9, 1.0, 1.0], &slab_by(PITCH, 51, 0.3, 0.14));
-    teeth(b, [-1.2, 11.2, -3.3], [1.2, 11.2, -3.3], 5, 0.55, 0.34, 1.0, &dot(rgb(0x4A4C5E)));
-    let c = of(&mut m, "petCabeza");
-    c.block([0.0, 11.5, -2.62], [2.2, 0.9, 0.3], &brush(|s| SPIRIT.glow(0.35 + (s.uv()[0] * 9.0).sin() * 0.2)));
+    bar(c, [0.0, 24.5, -6.4], [0.0, 23.7, -8.7], 1.3, 0.9, 0.1, &edged(SHROUD, 46, 0.0));
+    c.block([0.0, 21.6, -1.3], [2.8, 3.8, 0.8], &cloth(47));
+    // La punta de atrás, que cae.
+    bar(c, [0.0, 24.2, -2.4], [0.0, 23.4, 0.6], 2.2, 1.5, 0.2, &cloth(48));
+    bar(c, [0.0, 23.5, 0.3], [0.0, 21.8, 2.2], 1.3, 1.0, 0.1, &cloth(49));
+    c.block([0.0, 19.8, -4.2], [3.4, 0.9, 3.6], &cloth(50));
+    // La nuca, que une la capucha con la joroba.
+    tilted(c, [0.0, 22.1, 0.1], [2.3, 2.9, 3.4], [-24.0, 0.0, 0.0], &cloth(51));
+    // Dos rendijas rojas, y nada más.
+    let eye = brush(|s| lit(if s.x * 2 < s.w { BLOOD[0] } else { BLOOD[1] }));
+    stare(&mut m, "", [0.8, 22.0, -5.16], [0.95, 0.34, 0.14], [0.0, 0.0, -15.0], &eye, &dot(rgb(0x010103)));
 
-    // Las manos y la guadaña van juntas: al segar gira todo sobre el pecho.
-    m.bone("petManos", "petCuerpo", [0.0, 7.9, 0.0]).rotates(q(SCYTHE), q(SCYTHE + 1), "");
+    // Las mangas, las manos y la guadaña van juntas: al segar gira todo sobre el pecho.
+    m.bone("petManos", "petCuerpo", [0.0, 16.5, 0.0]).rotates(q(SCYTHE), q(SCYTHE + 1), "");
+    let hold = [0.0, 13.6, -5.4];
     let b = of(&mut m, "petManos");
-    let (bone, sleeve) = (bony(BONES, 61), slab(SHROUD, 63));
-    for k in [1.0, -1.0] {
-        bar(b, [2.9 * k, 8.5, -0.6], [2.5 * k, 6.7, -3.0], 2.3, 2.5, 0.2, &sleeve);
-        bar(b, [2.45 * k, 6.8, -2.7], [1.6 * k, 6.5, -3.9], 2.5, 2.0, 0.0, &sleeve);
-        b.block([1.45 * k, 6.35, -4.2], [1.1, 1.1, 0.8], &dark);
-        for i in 0..3 {
-            b.block([(1.05 + i as f32 * 0.42) * k, 6.45, -5.1], [0.32, 1.3, 0.34], &bone);
+    let bone = bony(BONES, 61);
+    // El mango va inclinado 58 grados: por dónde pasa a cada distancia de su centro.
+    let (sl, cl) = 58.0f32.to_radians().sin_cos();
+    let along = |u: f32, off: f32, z: f32| [hold[0] - sl * u + cl * off, hold[1] + cl * u + sl * off, hold[2] + z];
+    for (k, u) in [(-1.0, 4.6), (1.0, -4.4)] {
+        let (grip, elbow) = (along(u, 0.0, 0.5), [5.9 * k, 14.4 + u * 0.25, -1.6]);
+        bar(b, [2.9 * k, 18.3, -0.5], elbow, 2.6, 2.8, 0.3, &cloth(63));
+        bar(b, elbow, grip, 1.9, 2.1, 0.1, &cloth(64));
+        // Vuelo de la manga, roto.
+        let mid: V3 = std::array::from_fn(|i| elbow[i] * 0.4 + grip[i] * 0.6);
+        b.cube([mid[0] - 1.3, mid[1] - 4.4, mid[2] - 1.3], [2.6, 4.6, 2.6], &torn(mid[1] - 1.4, mid[1] - 4.3, 0.7, 65));
+        // Cuatro dedos finos que rodean el mango.
+        for i in 0..4 {
+            let v = u + (i as f32 - 1.5) * 0.52;
+            bar(b, along(v, 0.75, -0.62), along(v, -0.75, -0.62), 0.3, 0.32, 0.0, &bone);
+            bar(b, along(v, -0.75, -0.6), along(v, -0.62, 0.4), 0.3, 0.32, 0.0, &bone);
         }
+        bar(b, along(u - 0.9 * k, 0.8, 0.1), along(u + 0.9 * k, 0.8, 0.1), 0.5, 0.9, 0.0, &bone);
     }
-    scythe(&mut m, "petManos", [0.0, 6.5, -4.55]);
+    scythe(&mut m, "petManos", hold);
 
     // El tajo: una media luna de luz que barre por delante.
-    let b = m.bone("petTajo", "petCuerpo", [0.0, 7.4, 0.0]).turn([-8.0, 0.0, 12.0]).scales(q(SLASH));
+    let b = m.bone("petTajo", "petCuerpo", [0.0, 13.0, 0.0]).turn([-8.0, 0.0, 12.0]).scales(q(SLASH));
     b.glow = true;
     let arc = |r: f32, a: f32, thin: f32| {
         // De frente es 180°: ocupa media vuelta y se afila al final.
@@ -160,71 +220,91 @@ fn death() -> Model {
         let far = 0.93 - r;
         if !(0.002..0.998).contains(&t) || far < 0.0 || far > wide { None } else { Some(far / wide.max(0.01)) }
     };
-    disc(b, [0.0, 7.4, 0.0], 14.0, move |r, a, _| arc(r, a, 0.34).map_or(CLEAR, |d| SPIRIT.glow(1.0 - d * 0.8)));
+    disc(b, [0.0, 13.0, 0.0], 18.0, move |r, a, _| arc(r, a, 0.3).map_or(CLEAR, |d| SPIRIT.glow(1.0 - d * 0.8)));
 
-    // Dos almas con forma de calavera que la rondan, goteando.
-    m.bone("petRonda", "lexPet", [0.0, 11.0, 0.0]).rotates("", q(ORBIT), "").scales(q(ORBIT + 1));
+    // Dos almas en pena, calaveras envueltas en llama fría, que la rondan a ras de suelo.
+    m.bone("petRonda", "lexPet", [0.0, 5.6, 0.0]).rotates("", q(ORBIT), "").scales(q(ORBIT + 1));
     for (n, k) in [1.0, -1.0].into_iter().enumerate() {
-        skull_wisp(&mut m, n, [0.0, 11.0, 8.8 * k], if k > 0.0 { 90.0 } else { -90.0 });
+        soul(&mut m, n, [0.0, 5.6, 10.0 * k], if k > 0.0 { 90.0 } else { -90.0 });
     }
-    pit(&mut m, 6.6, SPIRIT, BLOOD[0]);
+    pit(&mut m, 8.2, SPIRIT, BLOOD[0]);
     m
 }
 
-/// La guadaña, dibujada derecha y cogida por `at`: mango con anillos, una
-/// vértebra en el cuello y la hoja mellada.
+/// La guadaña, dibujada derecha y cogida por `at`: más larga que ella, con el mango
+/// nudoso y una hoja ancha, curva y casi blanca.
 fn scythe(m: &mut Model, parent: &str, at: V3) {
-    let b = m.bone("petGuadana", parent, at).turn([0.0, 0.0, -61.0]).rotates("", "", q(SCYTHE + 2));
-    let (wood, steel) = (slab(SHAFT, 71), slab_by(BLADE, 73, 0.2, 0.2));
+    let b = m.bone("petGuadana", parent, at).turn([0.0, 0.0, -58.0]).rotates("", "", q(SCYTHE + 2));
+    let (wood, steel) = (sable(SHAFT, 71), slab_by(BLADE, 73, 0.2, 0.0));
     let y = at[1];
-    b.block([at[0], y + 2.6, at[2]], [0.85, 17.0, 0.85], &wood);
-    for (h, w) in [(-5.6, 1.15), (-2.2, 1.05), (3.4, 1.05), (9.2, 1.2)] {
-        b.block([at[0], y + h, at[2]], [w, 0.55, w], &steel);
+    // Un poco torcido, como una rama.
+    let knots = [[-0.35, -11.0], [0.15, -5.6], [-0.1, 0.0], [0.2, 6.0], [-0.15, 11.4], [0.1, 16.2]];
+    for w in knots.windows(2) {
+        bar(b, [at[0] + w[0][0], y + w[0][1], at[2]], [at[0] + w[1][0], y + w[1][1], at[2]], 0.85, 0.85, 0.1, &wood);
     }
-    b.block([at[0], y - 6.4, at[2]], [0.5, 1.1, 0.5], &steel);
-    b.block([at[0], y + 10.9, at[2]], [1.5, 1.7, 1.3], &bony(BONES, 75));
-    b.block([at[0] + 0.9, y + 11.2, at[2]], [1.4, 0.9, 0.7], &steel);
-    // La hoja: un cuerno que cae hacia fuera, con dientes por dentro.
-    let plane = Plane { at: [at[0], y + 10.9, at[2]], side: -1.0 };
-    let back = curve(&[[0.2, 0.9], [3.2, 1.7], [6.6, 0.5], [9.6, -3.4]], 14);
-    let edge = curve(&[[0.2, -0.8], [3.0, -0.3], [5.9, -1.4], [9.6, -3.4]], 14);
+    for (h, w) in [(-10.6, 1.2), (-7.4, 1.05), (8.4, 1.05), (13.6, 1.25)] {
+        b.block([at[0], y + h, at[2]], [w, 0.5, w], &steel);
+    }
+    b.block([at[0] - 0.3, y - 11.8, at[2]], [0.5, 1.6, 0.5], &steel);
+    b.block([at[0], y + 15.6, at[2]], [1.6, 2.2, 1.4], &slab_by(SHAFT, 75, 0.5, 0.1));
+    bar(b, [at[0] + 0.4, y + 15.8, at[2]], [at[0] + 3.0, y + 16.9, at[2]], 1.0, 0.7, 0.0, &steel);
+    // La hoja sale del cuello, engorda y se afila en una punta que vuelve hacia abajo.
+    let plane = Plane { at: [at[0], y + 15.6, at[2]], side: -1.0 };
+    let back = curve(&[[0.3, 1.2], [5.0, 2.9], [10.4, 1.4], [15.4, -5.6]], 18);
+    let edge = curve(&[[0.3, -1.1], [4.4, -0.5], [8.8, -1.9], [15.4, -5.6]], 18);
     let mut shape: Vec<P2> = back.clone();
     shape.extend(edge.iter().rev().skip(1));
-    plane.plate(b, [0.0, -4.0], [10.0, 2.0], 0.0, 0.42, 4.0, move |p, _| {
+    plane.plate(b, [0.0, -6.0], [16.0, 3.5], 0.0, 0.4, 2.0, move |p, _| {
         if !inside(&shape, p) {
             return CLEAR;
         }
         let (cut, along) = near(&edge, p);
-        // Mellas de sierra en el filo.
-        let saw = ((along * 11.0).fract() * 0.42 * f32::from(along > 0.2)).min(0.42);
-        if cut < saw { CLEAR } else if cut < saw + 0.3 { SPIRIT.glow(0.86) } else if near(&back, p).0 < 0.3 { BLADE.at(0.95) } else { BLADE.at(0.36 + cut * 0.16 + (cloud(p[0] * 1.4, p[1] * 1.4, 8) - 0.5) * 0.22) }
+        let spine = near(&back, p).0;
+        // El filo encendido, dos mellas grandes y el lomo más oscuro.
+        if [0.36, 0.63].iter().any(|n| (along - n).abs() < 0.022) && cut < 0.7 {
+            CLEAR
+        } else if cut < 0.55 {
+            lit(0xFFFFFF)
+        } else if spine < 0.55 {
+            BLADE.at(0.3)
+        } else {
+            BLADE.at(0.66 + (cloud(p[0] * 0.7, p[1] * 0.7, 8) - 0.5) * 0.4)
+        }
     });
 }
-/// Una calavera de luz: blanca por arriba y celeste por abajo.
-fn skull_wisp(m: &mut Model, n: usize, at: V3, yaw: f32) {
-    let (name, jaw) = (format!("petCalavera{n}"), format!("petCalaveraBoca{n}"));
-    let late = n as f32 * 137.0;
+/// Un alma: calavera pequeña de cuencas hundidas, y la llama que la envuelve y se
+/// queda atrás.
+fn soul(m: &mut Model, n: usize, at: V3, yaw: f32) {
+    let (name, late) = (format!("petAlma{n}"), n as f32 * 137.0);
     m.bone(&name, "petRonda", at)
         .turn([0.0, yaw, 0.0])
         .moves("", format!("math.sin(query.life_time * 150 + {late:.0}) * 0.9"), "")
-        .rotates(format!("math.sin(query.life_time * 110 + {late:.0}) * 9"), format!("math.sin(query.life_time * 70 + {late:.0}) * 16"), format!("math.sin(query.life_time * 130 + {late:.0}) * 8"));
-    let wisp: Paint = brush(move |s| {
-        let up = (s.at[1] - at[1]) / 4.0 + 0.5;
-        SPIRIT.glow(0.3 + up * 0.62 + (chance((s.at[0] * 1.6 + s.at[2]).floor() as i32, (s.at[1] * 1.6).floor() as i32, 5) - 0.5) * 0.22)
-    });
+        .rotates(format!("math.sin(query.life_time * 110 + {late:.0}) * 9"), format!("math.sin(query.life_time * 70 + {late:.0}) * 16"), "");
+    let bone: Paint = brush(move |s| SPIRIT.glow(0.56 + (s.at[1] - at[1]) * 0.16 + (chance(s.x / 2, s.y / 2, 5) - 0.5) * 0.16));
     let face = art(
         Face::North,
-        &["......", "......", "krkkrk", "krkkrk", "kkddkk", "..dd.."],
-        [('k', lit(0x0E5C8C)), ('r', lit(0xFF2A3C)), ('d', lit(0x0B4468))],
-        wisp.clone(),
+        &[".kkkkk.", "kkkkkkk", "ookkkoo", "ooo.ooo", ".oo.oo.", "k..o..k"],
+        [('k', lit(0x8FEAFB)), ('o', rgb(0x031722))],
+        bone.clone(),
     );
     let b = of(m, &name);
-    b.block(at, [3.5, 3.3, 3.4], &face);
-    b.block([at[0], at[1] - 1.95, at[2] - 1.0], [2.2, 0.8, 1.2], &wisp);
-    m.bone(&jaw, &name, [at[0], at[1] - 1.8, at[2] + 0.4]).rotates(format!("6 + math.sin(query.life_time * 420 + {late:.0}) * 6 + {} * 0.5", q(JAW)), "", "");
-    let b = of(m, &jaw);
-    for (x, h) in [(-0.75, 0.9), (0.0, 1.5), (0.75, 1.1)] {
-        b.block([at[0] + x, at[1] - 2.2 - h / 2.0, at[2] - 1.2], [0.5, h, 0.5], &wisp);
+    b.block(at, [2.8, 2.6, 2.8], &face);
+    b.block([at[0], at[1] - 1.5, at[2] - 0.5], [1.7, 0.9, 1.6], &art(Face::North, &["k.k.k", "o.o.o"], [('k', lit(0xC9F6FE)), ('o', rgb(0x031722))], bone));
+    // Lenguas de llama, cada una a su ritmo.
+    for (i, (x, y, z, long, wide)) in [(0.0, 1.0, 0.6, 5.4, 2.0), (0.9, 0.4, 0.9, 3.8, 1.5), (-0.9, 0.5, 0.9, 4.2, 1.5), (0.0, -0.4, 1.2, 4.6, 1.7), (0.5, 1.2, -0.6, 2.6, 1.1), (-0.6, 1.2, -0.4, 3.0, 1.1)].into_iter().enumerate() {
+        let (tag, root) = (format!("petLlama{n}{i}"), [at[0] + x, at[1] + y, at[2] + z]);
+        let (tip, wag) = (if i < 4 { 48.0 - i as f32 * 14.0 } else { 74.0 }, 230 + i * 37);
+        m.bone(&tag, &name, root)
+            .turn([tip - 90.0, 0.0, x * -10.0])
+            .rotates(format!("math.sin(query.life_time * {wag} + {}) * 13", i * 71), "", format!("math.sin(query.life_time * {} + {}) * 11", wag + 60, i * 53));
+        let flame = brush(move |s| {
+            let up = (s.at[1] - root[1]) / long;
+            SPIRIT.glow(0.92 - up * 0.8 + (chance(s.x / 2, s.y / 2, 7) - 0.5) * 0.14)
+        });
+        let c = of(m, &tag);
+        for (from, to, w) in [(0.0, 0.5, 1.0), (0.36, 0.8, 0.62), (0.7, 1.0, 0.32)] {
+            c.block([root[0], root[1] + long * (from + to) / 2.0, root[2]], [wide * w, long * (to - from), wide * w], &flame);
+        }
     }
 }
 
@@ -369,127 +449,170 @@ fn skull_demon() -> Model {
 
 // --- el ángel de la muerte ---
 
-const ANGEL: Beast = Beast { core: [0.0, 7.4], neck: [[0.0, 10.4], [0.0, 10.6], [0.1, 10.8], [0.1, 11.0]], jaw: [2.2, 12.0], tail: [0.0, 6.6], link: 1.5, deep: 28.0, size: 0.82, ..PLAIN };
-const SHADE: Ramp = Ramp([0x070B0A, 0x0F1816, 0x1A2724, 0x2A3B36, 0x4A645C, 0xAECABF]);
-/// Su encaje y su humo, más claros: si no, de lejos sería una mancha.
-const LACE: Ramp = Ramp([0x1C2A26, 0x2C403A, 0x436058, 0x63877B, 0x95B8AB, 0xDCEEE6]);
-const PALE: Ramp = Ramp([0x587068, 0x86A097, 0xB4C9C1, 0xD8E7E1, 0xF0F8F5, 0xFFFFFF]);
+const ANGEL: Beast = Beast { core: [0.0, 13.0], neck: [[0.0, 16.4], [0.1, 16.8], [0.2, 17.2], [0.2, 17.6]], jaw: [1.8, 19.8], tail: [0.0, 10.8], link: 2.6, deep: 34.0, size: 0.76, ..PLAIN };
+const SHADE: Ramp = Ramp([0x060808, 0x0C100F, 0x131917, 0x1B2320, 0x2E3A36, 0x4C5C56]);
+const PALE: Ramp = Ramp([0x2A3633, 0x43544F, 0x63786F, 0x8CA299, 0xB9CDC5, 0xE8F3EE]);
+
+/// Piel de una pieza hecha jirones: entera junto al brazo, con agujeros cada vez
+/// mayores hacia abajo y el borde deshilachado. Solo queda lo que cuelga del brazo.
+fn tattered(f: &Fan, seed: u32) -> impl Fn(P2, &Spot) -> Rgba + Send + Sync + 'static {
+    let [low, high] = f.frame();
+    let (w, h) = (((high[0] - low[0]) * 2.0).round() as usize, ((high[1] - low[1]) * 2.0).round() as usize);
+    let far: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let p = [low[0] + x as f32 / 2.0 + 0.25, low[1] + y as f32 / 2.0 + 0.25];
+            let Some([rim, _, _]) = f.read(p) else { return -1.0 };
+            let far = near(&f.arm, p).0.min(near(&f.fingers[0], p).0);
+            let deep = ((far - 4.2) / 9.0).clamp(0.0, 1.0);
+            // Flecos: cada hilo cuelga lo suyo.
+            let fray = chance(x as i32 / 2, 1, seed) * 2.8 + chance(x as i32, 2, seed) * 1.4;
+            let hole = cloud(p[0] * 0.96 + p[1] * 0.3, p[1] * 0.74 - p[0] * 0.26, seed) + deep * 0.17;
+            if far > 1.2 && (rim < fray || deep > 0.0 && hole > 0.62) { -1.0 } else { far }
+        })
+        .collect();
+    let mut kept = vec![false; w * h];
+    let mut next: Vec<usize> = (0..w * h).filter(|i| (0.0..1.2).contains(&far[*i])).collect();
+    while let Some(i) = next.pop() {
+        if far[i] < 0.0 || std::mem::replace(&mut kept[i], true) {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        next.extend([(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten());
+    }
+    move |p, _| {
+        let (x, y) = (((p[0] - low[0]) * 2.0).floor(), ((p[1] - low[1]) * 2.0).floor());
+        if x < 0.0 || y < 0.0 || x as usize >= w || y as usize >= h || !kept[y as usize * w + x as usize] {
+            return CLEAR;
+        }
+        let i = y as usize * w + x as usize;
+        let fold = (x * 0.5 + cloud(x * 0.16, y * 0.1, seed ^ 5) * 5.0).sin() * 0.07;
+        SHADE.at(0.4 - (far[i] * 0.03).min(0.16) + fold)
+    }
+}
 
 fn death_angel() -> Model {
     let mut m = robed(&ANGEL);
-    let cloth = |seed: u32| drape(SHADE, seed);
-    let stone = |seed: u32| slab_by(SHADE, seed, 0.85, 0.08);
+    let cloth = |seed: u32| sable(SHADE, seed);
 
-    // Una campana de paño: hombros redondos, y abajo solo humo.
+    // Túnica estrecha, hombros caídos y el cinto con su nudo.
     let c = of(&mut m, "petCuerpo");
-    c.block([0.0, 8.4, 0.2], [5.6, 4.0, 4.4], &cloth(3));
-    c.block([0.0, 9.7, 0.2], [7.0, 1.7, 5.2], &stone(5));
-    c.block([0.0, 10.8, 0.3], [5.2, 0.9, 4.2], &stone(6));
-    pair(c, [3.85, 8.3, 0.3], [1.5, 3.6, 4.8], [0.0, 0.0, -13.0], &stone(7));
-    c.cube([-4.1, 6.4, -2.7], [8.2, 2.7, 5.9], &rags(SHADE, 8.1, 6.4, 1.1, 9));
+    c.block([0.0, 13.9, 0.0], [5.8, 6.0, 4.4], &cloth(3));
+    c.block([0.0, 13.6, -2.35], [3.6, 5.6, 0.5], &cloth(4));
+    c.block([0.0, 15.6, 3.0], [4.4, 4.6, 2.6], &cloth(5));
+    c.block([0.0, 16.6, 0.2], [6.2, 1.6, 5.2], &cloth(6));
+    for k in [1.0, -1.0] {
+        bar(c, [2.0 * k, 17.0, 0.1], [5.0 * k, 14.8, 0.1], 1.4, 5.6, 0.2, &cloth(7));
+        // El perfil de los hombros, solo por arriba.
+        bar(c, [3.0 * k, 17.1, -2.7], [5.4 * k, 15.35, -2.7], 0.4, 0.4, 0.1, &dot(SHADE.at(0.7)));
+        bar(c, [2.4 * k, 15.7, 0.1], [4.4 * k, 13.2, 0.1], 1.3, 5.0, 0.2, &cloth(8));
+    }
+    c.block([0.0, 11.3, 0.0], [6.6, 1.4, 5.2], &edged(SHADE, 9, 0.0));
+    tilted(c, [0.3, 11.3, -2.85], [2.6, 1.0, 0.6], [0.0, 0.0, 34.0], &edged(SHADE, 10, 0.1));
+    tilted(c, [0.3, 11.3, -2.8], [2.2, 0.9, 0.6], [0.0, 0.0, -40.0], &edged(SHADE, 11, 0.04));
+    bar(c, [0.7, 11.0, -2.8], [1.3, 8.2, -3.0], 0.9, 0.3, 0.0, &cloth(12));
+
+    // Falda recta por paños, y el bajo deshecho en jirones.
+    let y0 = ANGEL.tail[1];
     for i in 0..4 {
-        let (w, y) = (6.2 + i as f32 * 0.7, ANGEL.tail[1] - ANGEL.link * i as f32);
-        let deep = 4.8 + i as f32 * 0.55;
+        let (n, y) = (i as f32, y0 - ANGEL.link * i as f32);
+        let (w, deep) = (7.4 + n * 0.45, 5.6 + n * 0.4);
         let b = of(&mut m, &format!("petFalda{i}"));
         if i < 3 {
-            b.cube([-w / 2.0, y - 1.8, 0.2 - deep / 2.0], [w, 2.1, deep], &cloth(13 + i as u32));
+            b.cube([-w / 2.0, y - 2.8, -deep / 2.0], [w, 3.2, deep], &cloth(23 + i as u32));
+            // El tabardo, y un paño a cada lado que se abre un poco.
+            tilted(b, [0.0, y - 1.5, -deep / 2.0 - 0.25], [3.8, 3.1, 0.5], [-3.0, 0.0, 0.0], &cloth(27 + i as u32));
+            pair(b, [w / 2.0 + 0.1, y - 1.5, 0.2], [0.7, 3.2, deep * 0.8], [0.0, 0.0, 6.0], &cloth(31 + i as u32));
         } else {
-            b.cube([-w / 2.0, y - 2.7, 0.2 - deep / 2.0], [w, 3.0, deep], &rags(SHADE, y - 0.7, y - 2.6, 0.9, 17));
+            for (inset, long, every, seed) in [(0.0, 5.0, 1.0, 41), (0.7, 4.2, 0.8, 43), (1.5, 3.4, 0.7, 45)] {
+                b.cube([-w / 2.0 + inset, y - long, -deep / 2.0 + inset], [w - inset * 2.0, long + 0.4, deep - inset * 2.0], &rags(SHADE, y - 0.2, y - long + 0.1, every, seed));
+            }
         }
     }
-    // Los bajos: dos corros de humo que dan vueltas a contramano y, por dentro, luz blanca.
-    for (i, (far, tall, speed)) in [(5.4, 4.0, 1.0), (4.3, 3.2, -2.0)].into_iter().enumerate() {
-        let b = m.bone(&format!("petHumo{i}"), "petFalda2", [0.0, 0.0, 0.2]).rotates("", qx(TURN, speed), "");
-        ring(b, [0.0, -0.9 + i as f32 * 0.3, 0.2], far, tall, 12, -12.0, move |u, v, _| smoke_edge(u, v, 11.0, 61 + i as u32, LACE));
-    }
-    let b = m.bone("petLumbre", "petFalda2", [0.0, 1.2, 0.2]).rotates("", qx(TURN, 3.0), "").glows();
-    disc(b, [0.0, 1.2, 0.2], 3.9, |r, a, _| {
-        let swirl = cloud((a / 60.0 + r * 2.4).rem_euclid(6.0), r * 4.0, 5);
-        if r > 1.0 { CLEAR } else { PALE.glow((0.95 - r * 0.9 + (swirl - 0.5) * 0.5).clamp(0.0, 1.0)) }
-    });
 
-    // Mangas anchas que se juntan delante, y dentro los dedos.
-    let [left, right] = arms(&mut m, [3.7, 9.6, -0.6], 2.7);
+    // Mangas de campana que se abren hacia los lados; dentro, solo sombra.
+    let shoulder = [4.5, 15.2, 0.0];
+    let [left, right] = arms(&mut m, shoulder, 3.4);
     for ([upper, fore], k) in [(left, 1.0), (right, -1.0)] {
-        let p = [3.7 * k, 9.6, -0.6];
-        of(&mut m, &upper).block([p[0], p[1] - 1.2, p[2]], [2.3, 3.6, 2.7], &cloth(19));
-        let e = [p[0], p[1] - 2.7, p[2]];
-        let name = format!("petManga{}", if k > 0.0 { "I" } else { "D" });
-        m.bone(&name, &fore, e).turn([-56.0, 42.0 * k, 0.0]);
-        let c = of(&mut m, &name);
-        c.block([e[0], e[1] - 1.5, e[2]], [2.9, 3.8, 3.0], &cloth(21));
-        c.block([e[0], e[1] - 3.45, e[2]], [2.2, 0.2, 2.3], &dot(rgb(0x030504)));
-        for x in [-0.6, 0.0, 0.6] {
-            c.block([e[0] + x, e[1] - 4.0, e[2] - 0.2], [0.42, 1.5, 0.42], &bony(PALE, 23));
-        }
+        let p = flip(shoulder, k);
+        let c = of(&mut m, &upper).turn([0.0, 0.0, -9.0 * k]);
+        c.block([p[0], p[1] - 1.7, p[2]], [2.6, 4.6, 3.4], &cloth(51));
+        let e = [p[0], p[1] - 3.4, p[2]];
+        let c = of(&mut m, &fore).turn([4.0, 0.0, -7.0 * k]);
+        c.block([e[0], e[1] - 1.3, e[2]], [3.2, 3.2, 4.2], &cloth(53));
+        c.block([e[0] + 0.2 * k, e[1] - 3.2, e[2]], [4.0, 1.8, 5.0], &cloth(54));
+        c.cube([e[0] + 0.2 * k - 2.2, e[1] - 6.8, e[2] - 2.6], [4.4, 3.2, 5.2], &rags(SHADE, e[1] - 4.6, e[1] - 6.7, 0.9, 57));
     }
 
-    // Capucha en punta: cinco lados, a dos aguas, y el pico que cae por detrás.
+    // La capucha, más ancha que los hombros: caja achaflanada con el marco en dos
+    // escalones y el hueco muy hondo.
     let c = of(&mut m, "petCabeza");
-    c.block([0.0, 13.9, 0.6], [6.8, 5.8, 6.0], &stone(31));
-    pair(c, [2.95, 13.6, -3.0], [1.4, 6.4, 1.6], [0.0; 3], &stone(39));
-    c.block([0.0, 17.2, 0.4], [4.8, 1.7, 6.4], &stone(33));
-    c.block([0.0, 18.5, 0.5], [2.4, 1.5, 6.0], &stone(35));
-    pair(c, [2.15, 17.75, -0.1], [5.3, 1.1, 7.8], [0.0, 0.0, 42.0], &stone(37));
-    c.block([0.0, 19.75, -0.2], [1.3, 1.2, 7.4], &stone(36));
-    tilted(c, [0.0, 18.7, 4.5], [2.6, 1.7, 3.2], [-30.0, 0.0, 0.0], &stone(38));
-    tilted(c, [0.0, 17.0, 6.4], [1.6, 1.3, 2.6], [-58.0, 0.0, 0.0], &stone(40));
-    c.block([0.0, 11.0, -2.6], [5.6, 0.9, 1.9], &stone(41));
-    // La cara, hundida: una calavera que apenas se ve y dos ojos blancos.
-    let (g, d, n) = (rgb(0x64807A), rgb(0x33453F), rgb(0x040605));
+    c.block([0.0, 22.4, 0.7], [8.4, 9.8, 5.0], &dot(rgb(0x010202)));
+    c.block([0.0, 28.0, -0.5], [4.6, 1.2, 7.8], &edged(SHADE, 61, 0.0));
+    let (outer, inner) = ([[3.4, 17.3], [3.9, 21.2], [3.7, 25.0], [1.8, 27.1], [0.0, 27.4]], [[2.3, 17.9], [2.7, 21.2], [2.4, 24.3], [1.0, 25.8], [0.0, 26.0]]);
+    for k in [1.0, -1.0] {
+        for (i, w) in [[4.6, 17.0], [5.0, 21.2], [4.8, 25.0], [2.1, 28.0]].windows(2).enumerate() {
+            bar(c, [w[0][0] * k, w[0][1], -0.5], [w[1][0] * k, w[1][1], -0.5], 1.2, 7.8, 0.3, &cloth(62 + i as u32));
+        }
+        for (i, w) in outer.windows(2).enumerate() {
+            bar(c, [w[0][0] * k, w[0][1], -4.5], [w[1][0] * k, w[1][1], -4.5], 2.5, 1.3, 0.3, &piped(SHADE, 66 + i as u32, 0, 0.0));
+        }
+        for w in inner.windows(2) {
+            bar(c, [w[0][0] * k, w[0][1], -3.6], [w[1][0] * k, w[1][1], -3.6], 1.3, 1.4, 0.3, &cloth(71));
+        }
+        // Los pliegues de abajo, sobre los hombros.
+        tilted(c, [4.5 * k, 17.6, -0.6], [2.0, 2.4, 6.6], [0.0, 0.0, -14.0 * k], &cloth(73));
+        tilted(c, [3.7 * k, 22.4, 3.0], [3.0, 9.6, 1.2], [0.0, 34.0 * k, 0.0], &cloth(74));
+    }
+    c.block([0.0, 22.2, 3.6], [5.6, 10.4, 1.0], &cloth(75));
+    tilted(c, [0.0, 26.9, 3.1], [4.6, 2.8, 1.2], [-42.0, 0.0, 0.0], &cloth(76));
+    // Al fondo, una calavera que apenas se adivina.
+    let (a, b, g, n) = (rgb(0x0A0E0D), rgb(0x121817), rgb(0x1E2725), rgb(0x010202));
     let face = art(
         Face::North,
-        &["nnnddddnnn", "nddggggddn", "ndggggggdn", "dggggggggd", "dgnnggnngd", "gnnnggnnng", "gnnngdnnng", "dggdnndggd", "ndggnnggdn", "nngngngngn", "nngngngngn"],
-        [('g', g), ('d', d), ('n', n)],
+        &["..abbbba..", ".abbggbba.", ".bbggggbb.", "abbbggbbba", "bnnnbbnnnb", "bnnnggnnnb", "abnbggbnba", ".bbbnnbbb.", ".abgnngba.", "..bgggga..", "..anbnba..", "..anbnba.."],
+        [('a', a), ('b', b), ('g', g), ('n', n)],
         dot(n),
     );
-    c.block([0.0, 14.4, -2.35], [4.7, 6.6, 0.5], &face);
-    let eye = brush(|s| if s.x * 2 < s.w { lit(0xFFFFFF) } else { lit(0xD9F4EA) });
-    stare(&mut m, "", [1.3, 14.35, -2.72], [1.05, 0.72, 0.24], [0.0, 0.0, -16.0], &eye, &dot(n));
-    let b = of(&mut m, "petBoca");
-    b.block([0.0, 11.5, -2.5], [2.9, 0.8, 0.8], &slab_by(SHADE, 45, 0.5, 0.3));
-    teeth(b, [-1.1, 11.8, -2.8], [1.1, 11.8, -2.8], 5, 0.5, 0.34, 1.0, &dot(rgb(0x5D756E)));
+    c.block([0.0, 21.8, -2.0], [5.0, 6.0, 0.4], &face);
+    let eye = brush(|s| lit(if s.x * 2 < s.w { 0x9DBBB2 } else { 0x4E6861 }));
+    stare(&mut m, "", [1.3, 22.05, -2.28], [0.95, 0.26, 0.16], [0.0, 0.0, -12.0], &eye, &dot(n));
+    let c = of(&mut m, "petBoca");
+    c.block([0.0, 18.8, -2.1], [2.6, 1.0, 0.6], &dot(a));
+    teeth(c, [-1.0, 19.2, -2.4], [1.0, 19.2, -2.4], 5, 0.5, 0.3, 1.0, &dot(g));
 
-    // Alas de hueso: el brazo gordo y la membrana hecha encaje, más rota abajo.
+    // Alas enormes: el brazo sube por encima de los hombros y baja en arco hasta la
+    // punta, y de él cuelga la piel entera, rota.
     let f = fan(
-        &[[0.0, 0.0], [3.6, 3.6], [8.0, 4.4]],
-        &[&[[11.0, 2.4], [12.8, -2.2], [12.4, -7.6]], &[[9.2, 0.6], [9.4, -4.6], [8.4, -9.6]], &[[6.8, 0.8], [6.2, -4.4], [5.0, -8.8]], &[[4.2, 1.2], [3.4, -3.0], [2.2, -6.6]]],
-        [0.5, -4.4],
-        0.2,
+        &[[0.0, 0.0], [3.6, 5.4], [8.2, 9.2], [16.4, 9.8]],
+        &[&[[23.4, 5.4], [28.0, -4.0]], &[[18.8, 1.0], [19.6, -9.4]], &[[12.0, 0.6], [10.4, -11.6]]],
+        [1.0, -10.4],
+        0.12,
     );
     for k in [1.0, -1.0] {
-        let bone = slab_by(LACE, 51, 0.5, 0.12);
-        let mut ribs = f.ribs([1.7, 1.4], [0.9, 0.4], &bone);
-        for p in [[3.6, 3.6], [8.0, 4.4]] {
-            ribs.push(Rib { line: vec![[p[0] - 0.7, p[1]], [p[0] + 0.7, p[1]]], thick: [2.1, 2.1], z: 0.0, paint: slab_by(LACE, 53, 0.5, 0.3) });
-        }
-        ribs.push(Rib { line: vec![[8.0, 4.6], [8.7, 7.0]], thick: [0.9, 0.45], z: 0.0, paint: bony(PALE, 55) });
-        let web = webbing(&f, LACE, 0.5, 57);
-        sail(&mut m, k, "petCuerpo", [1.7 * k, 9.6, 2.7], false, &[3.4, 6.2, 9.2], f.frame(), &ribs, move |p, s| {
-            let c = web(p, s);
-            // Agujeros alargados, de canto claro, cada vez más juntos.
-            let v = [(p[0] * 2.0).floor() / 2.0, (p[1] * 2.0).floor() / 2.0];
-            let hole = cloud(v[0] * 0.95 + 3.0, v[1] * 0.62, 59) + (2.0 - p[1]).max(0.0) * 0.022;
-            if c[3] == 0 || hole > 0.68 { CLEAR } else if hole > 0.6 { LACE.at(0.8) } else { c }
-        });
+        let mut ribs = f.ribs([2.2, 1.9], [1.8, 0.8], &piped(SHADE, 81, 1, 0.0));
+        ribs.truncate(2);
+        ribs.push(Rib { line: vec![[8.0, 9.8], [8.8, 12.4]], thick: [1.1, 0.5], z: 0.0, paint: edged(SHADE, 85, 0.06) });
+        sail(&mut m, k, "petCuerpo", [1.5 * k, 16.0, 4.3], false, &[5.4, 10.8, 16.4, 22.2], f.frame(), &ribs, tattered(&f, 57));
     }
 
-    // Al desvanecerse, diez bocanadas de humo que salen despedidas y un aro blanco.
+    // Al desvanecerse, diez bocanadas de humo que salen despedidas y un aro frío.
+    let smoke = Ramp([0x0A0D0D, 0x121817, 0x1D2624, 0x2C3835, 0x44544F, 0x6E837C]);
     for i in 0..10 {
         let (s, co) = (i as f32 * 108.0f32).to_radians().sin_cos();
-        let (name, up) = (format!("petFuegoHumo{i}"), 2.5 + i as f32 * 1.5);
+        let (name, up) = (format!("petFuegoHumo{i}"), 3.0 + i as f32 * 2.1);
         let go = |v: f32| format!("{} * {v:.2}", q(STAR));
-        let b = m.bone(&name, "lexPet", [0.0, up, 0.0]).moves(go(s * 8.0), go(4.5), go(co * 8.0)).rotates(qx(TURN, 1.0), "", qx(TURN, 1.0));
+        let b = m.bone(&name, "lexPet", [0.0, up, 0.0]).moves(go(s * 9.0), go(4.5), go(co * 9.0)).rotates(qx(TURN, 1.0), "", qx(TURN, 1.0));
         // Crece de golpe y se va deshaciendo.
-        b.scales(format!("math.min(1, {0} * 5) * (1 - {0} * {0})", q(STAR)));
-        let puff = slab_by(LACE, 71 + i as u32, 0.5, 0.1 + (i % 3) as f32 * 0.12);
-        for w in [[5.0, 3.6, 3.6], [3.6, 5.0, 3.6], [3.6, 3.6, 5.0]] {
+        b.scales(format!("math.min(1, {0} * 5) * (1 - {0} * {0}) * {1}", q(STAR), q(STAR + 2)));
+        let puff = slab_by(smoke, 91 + i as u32, 0.5, 0.06 + (i % 3) as f32 * 0.1);
+        for w in [[5.6, 4.0, 4.0], [4.0, 5.6, 4.0], [4.0, 4.0, 5.6]] {
             b.block([0.0, up, 0.0], w, &puff);
         }
     }
-    let b = m.bone("petFuegoAro", "lexPet", [0.0, 8.0, 0.0]).rotates("", qx(TURN, -1.0), "");
-    (b.motion.scale, b.glow) = ([format!("0.3 + {} * 1.7", q(STAR + 1)), format!("4 * {0} * (1 - {0})", q(STAR + 1)), format!("0.3 + {} * 1.7", q(STAR + 1))], true);
-    ring(b, [0.0, 7.4, 0.0], 8.0, 1.2, 16, 0.0, |u, v, _| if (u * 32.0).fract() > 0.86 { CLEAR } else { PALE.glow(0.5 + v * 0.5) });
+    let b = m.bone("petFuegoAro", "lexPet", [0.0, 12.0, 0.0]).rotates("", qx(TURN, -1.0), "");
+    (b.motion.scale, b.glow) = ([format!("0.3 + {} * 1.7", q(STAR + 1)), format!("4 * {0} * (1 - {0}) * {1}", q(STAR + 1), q(STAR + 2)), format!("0.3 + {} * 1.7", q(STAR + 1))], true);
+    ring(b, [0.0, 11.6, 0.0], 9.0, 0.9, 16, 0.0, |u, v, _| if (u * 32.0).fract() > 0.8 { CLEAR } else { PALE.glow(0.35 + v * 0.45) });
     m
 }
 
@@ -635,7 +758,7 @@ const SOLEMN: &[(Act, f32)] = &[(Act::Flutter, 1.8), (Act::Circle, 1.4), (Act::R
 
 pub static ALL: [Pet; 4] = [
     pet("pet-reaper", "La Muerte", shines(temper(Nature::Ghost, GHOSTLY, 1.45, 0.0, 1.15), Star::Hide, 15.0), Rig::Reaper(DEATH), death),
-    pet("pet-deathangel", "Ángel de la Muerte", shines(beats(temper(Nature::Flyer, SOLEMN, 1.45, 1.0, 0.75), 0.42), Star::Shroud, 24.0), Rig::Reaper(ANGEL), death_angel),
+    pet("pet-deathangel", "Ángel de la Muerte", shines(beats(temper(Nature::Flyer, SOLEMN, 1.8, 1.0, 0.75), 0.42), Star::Shroud, 24.0), Rig::Reaper(ANGEL), death_angel),
     pet("pet-skulldemon", "Demonio Calavera", shines(temper(Nature::Flyer, PUPPET, 1.42, 0.5, 0.95), Star::Tilt, 10.0), Rig::Reaper(SKULL), skull_demon),
     pet("pet-demon", "Demonio de la Túnica", shines(temper(Nature::Ghost, HAUNT, 1.75, 0.0, 1.1), Star::Ritual, 23.0), Rig::Reaper(FIEND), robe_demon),
 ];

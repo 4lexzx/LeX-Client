@@ -5,7 +5,7 @@ use super::kit::*;
 use super::rig::*;
 use super::{Pet, moving, pet, shines, temper};
 use crate::craft::{P2, Plane, curve, inside, near};
-use crate::model::{Face, Model, Paint, Rgba, Spot, V3};
+use crate::model::{Face, Model, Paint, Spot, V3};
 use crate::paint::{CLEAR, Ramp, brush, chance, lit, rgb};
 
 const IVORY: Ramp = Ramp([0x7E6F55, 0xA9987A, 0xCFC09F, 0xE8DDC2, 0xF7F0DF, 0xFFFFFF]);
@@ -48,151 +48,166 @@ fn tongue(m: &mut Model, at: V3, long: f32, ink: u32) {
 // --- la serpiente de neón ---
 
 const FANG: Ramp = Ramp([0x9C958A, 0xC4BEB2, 0xE0DBD0, 0xF2EEE6, 0xFCFAF5, 0xFFFFFF]);
-const NEON: Beast = Beast { core: [0.0, 3.0], waist: [0.0, 3.0], tail: [0.0, 3.0], link: 3.7, belly: 3.0, wag: 1.0, size: 1.02, ..PLAIN };
-const INDIGO: Ramp = Ramp([0x05041C, 0x090730, 0x0E0B45, 0x17135F, 0x25207F, 0x5148B8]);
-const ROYAL: Ramp = Ramp([0x0D1542, 0x14235F, 0x1B3580, 0x23479E, 0x315FCB, 0x6C95F2]);
-const MAUVE: Ramp = Ramp([0x4A2272, 0x6A3496, 0x8A47B8, 0xA45CD2, 0xC07DE8, 0xE6B8FF]);
+const NEON: Beast = Beast { core: [0.0, 1.6], waist: [0.0, 1.6], tail: [0.0, 1.6], link: 3.4, belly: 1.5, wag: 0.7, size: 1.06, coil: 1.0, ..PLAIN };
+const NIGHT: Ramp = Ramp([0x04050D, 0x080B1B, 0x0E132C, 0x151C42, 0x212C63, 0x4254A4]);
+const DUSK: Ramp = Ramp([0x0B1028, 0x131A3E, 0x1D2759, 0x2A3779, 0x3F51A6, 0x7488DC]);
 const PINK: Ramp = Ramp([0x7A1160, 0xB01C90, 0xE838D2, 0xFF5BEA, 0xFF9CF4, 0xFFE0FF]);
+/// El filo del lomo, de la nuca a la punta de la cola.
+const TUBE: [u32; 8] = [0xFF4FD8, 0xF04DEB, 0xCB52FA, 0x9D60FF, 0x6F7BFF, 0x48A2FF, 0x36C8FF, 0x3CEBFF];
 
-/// Dos hilos de neón en zigzag por el lomo, cian a su izquierda y magenta a su
-/// derecha; un pulso claro los recorre de la nuca a la cola.
-fn circuit(x: f32, along: f32, half: f32, time: f32) -> Option<Rgba> {
-    let v = (along * 2.0).floor();
-    let zig = (v.rem_euclid(10.0) - 5.0).abs() / 5.0;
-    if (x.abs() - half * (0.3 + 0.48 * zig)).abs() > 0.4 || chance(v as i32, (x > 0.0) as i32, 7) > 0.88 {
-        return None;
+/// El cuerpo de una culebra fina: como el de la cobra, pero cada doblez se reparte
+/// entre dos mitades y la curva sale limpia.
+fn slender(b: &Beast, rise: f32) -> Model {
+    let mut m = Model::new();
+    root(&mut m, b.size);
+    let y = b.core[1];
+    m.bone("petCuerpo", "lexPet", [0.0, y, 0.0]).moves("", q(BODY_Y), "").rotates("", q(BODY_W), "");
+    let mut up = "petCuerpo".to_string();
+    for i in 0..RAISED {
+        let (me, at, by) = (format!("petAlto{i}"), y + rise * i as f32, if i == 0 { 1.0 } else { 0.5 });
+        m.bone(&me, &up, [0.0, at, 0.0]).rotates(qx(LEG + i * 2, by), "", qx(LEG + i * 2 + 1, by));
+        up = me;
+        if i + 1 < RAISED {
+            let half = format!("petAlto{i}b");
+            m.bone(&half, &up, [0.0, at + rise * 0.5, 0.0]).rotates(qx(LEG + i * 2 + 2, 0.5), "", qx(LEG + i * 2 + 3, 0.5));
+            up = half;
+        }
     }
-    let hot = (along / 27.0 - time).rem_euclid(1.0) < 0.2;
-    Some(lit(match (x > 0.0, hot) {
-        (true, true) => 0xD6FFFF,
-        (true, false) => 0x35DFFF,
-        (false, true) => 0xFFD6FF,
-        (false, false) => 0xFF48EE,
-    }))
+    let top = y + rise * RAISED as f32;
+    m.bone("petCabeza", &up, [0.0, top, 0.0]).rotates(q(HEAD_P), q(HEAD_W), q(HEAD_R));
+    m.bone("petBoca", "petCabeza", [0.0, top + 0.1, -0.8]).rotates(q(JAW), "", "");
+    tail_bones(&mut m, b, "petCuerpo");
+    // Los codos de la cola, a medio giro, para que no se abra al doblar.
+    for i in 0..LINKS {
+        let from = if i == 0 { "petCuerpo".to_string() } else { format!("petCola{}", i - 1) };
+        m.bone(&format!("petCodo{i}"), &from, link(b, i as f32)).rotates(qx(TAIL + i * 2, 0.5), qx(TAIL + i * 2 + 1, 0.5), "");
+    }
+    m
 }
-/// Un trozo de cuerpo: barriga y flancos azules con un ribete claro por placa, la
-/// raya malva y el lomo de noche con el neón. `first` es lo que hay hasta la nuca.
-fn neon_skin(axis: usize, y: f32, from: f32, len: f32, first: f32, sign: f32, wide: f32, seed: u32) -> Paint {
-    let (blue, dark, edge) = (slab_by(ROYAL, seed, 0.0, 0.0), slab_by(INDIGO, seed ^ 5, 0.0, 0.0), slab_by(MAUVE, seed ^ 9, 0.0, 0.14));
+/// Un anillo del cuerpo: el lomo de noche y los flancos, que se aclaran un poco
+/// hacia la barriga. `axis` es por dónde corre: 1 si está erguido, 2 si va tumbado.
+fn band(axis: usize, y: f32, wide: f32, seed: u32, lift: f32) -> Paint {
     let (back, front) = if axis == 1 { (Face::South, Face::North) } else { (Face::Up, Face::Down) };
     brush(move |s: &Spot| {
-        let t = (s.at[axis] - from) / len;
-        // Cuánto le falta para llegar al lomo.
-        let deep = if axis == 1 { wide * 0.5 - s.at[2] } else { y + wide * 0.46 - s.at[1] };
+        let n = lift + (chance(s.x / 2, s.y / 2, seed) - 0.5) * 0.07;
+        // 0 en el lomo, 1 en la barriga.
+        let down = if axis == 1 { 0.5 - s.at[2] / wide } else { 0.5 + (y - s.at[1]) / wide };
         if s.face == back {
-            return circuit(s.at[0], first + sign * t * len, wide * 0.5, s.time).unwrap_or_else(|| dark(s));
+            NIGHT.at(0.2 + n)
+        } else if s.face == front {
+            DUSK.at(0.5 + n)
+        } else if s.face == Face::Down {
+            NIGHT.at(0.02)
+        } else if down > 0.74 {
+            DUSK.at(0.36 + n)
+        } else {
+            NIGHT.at(0.26 + down * 0.34 + n)
         }
-        if s.face != front && s.face.side() | (axis == 2) {
-            if deep < 0.55 {
-                return dark(s);
-            }
-            if deep < 1.1 {
-                return edge(s);
-            }
-        }
-        // Dos placas por trozo; en los flancos el ribete cae hacia atrás.
-        let slope = if s.face == front { 0.0 } else { (wide - deep) * 0.045 };
-        let row = ((t + slope) * 2.0).rem_euclid(1.0);
-        if row > 0.78 { ROYAL.at(0.78 + tone(s, seed, 0.0) * 0.1) } else if row < 0.12 { ROYAL.at(0.06) } else { blue(s) }
+    })
+}
+/// El filo de neón: rosa en la nuca, cian en la cola, y un pulso claro que lo
+/// recorre. En `from` faltan `first` hasta la nuca.
+fn tube(axis: usize, from: f32, first: f32, sign: f32) -> Paint {
+    brush(move |s: &Spot| {
+        let along = first + sign * (s.at[axis] - from);
+        let hue = TUBE[((along / 50.0).clamp(0.0, 0.999) * 8.0) as usize];
+        if (along / 26.0 - s.time).rem_euclid(1.0) < 0.13 { lit(0xFFE6FF) } else { lit(hue) }
     })
 }
 
 fn neon_snake() -> Model {
-    let rise = 4.6;
-    let mut m = coiled(&NEON, rise);
-    let y = NEON.core[1];
-    let up = RAISED as f32 * rise;
-    of(&mut m, "petCuerpo").block([0.0, y, 0.2], [6.2, 5.7, 5.8], &neon_skin(2, y, -2.7, 5.8, up, 1.0, 6.2, 3));
-    for i in 0..RAISED {
-        let (w, at) = ([6.1, 5.7, 5.2, 4.8, 4.4][i], y + rise * i as f32);
-        let p = neon_skin(1, y, at, rise, up - at + y, -1.0, w * 0.94, 11 + i as u32);
-        let c = of(&mut m, &format!("petAlto{i}"));
-        c.block([0.0, at + rise * 0.5, 0.0], [w, rise + 0.5, w * 0.94], &p);
-        // El borde de cada placa, que monta sobre la de arriba.
-        let brim = slab_by(ROYAL, 31 + i as u32, 0.0, 0.34);
-        c.block([0.0, at + rise * 0.9, -w * 0.08], [w + 0.34, 0.62, w * 0.86], &brim);
+    let rise = 4.4;
+    let mut m = slender(&NEON, rise);
+    let (y, up) = (NEON.core[1], RAISED as f32 * rise);
+    let thick = [3.1, 3.1, 2.9, 2.6, 2.3];
+    let dark = |seed: u32| slab_by(NIGHT, seed, 0.0, -0.3);
+
+    // Placas finas montadas sobre un cuerpo más oscuro; por el lomo, el filo encendido.
+    of(&mut m, "petCuerpo").block([0.0, y, 0.0], [2.9, 2.7, 2.8], &dark(3));
+    for i in 0..RAISED * 2 {
+        let (piece, h, from) = (i / 2, rise * 0.5, y + rise * 0.5 * i as f32);
+        let w = thick[piece];
+        let c = of(&mut m, &format!("petAlto{piece}{}", if i % 2 == 1 && piece + 1 < RAISED { "b" } else { "" }));
+        c.block([0.0, from + h * 0.5, 0.0], [w - 0.4, h + 0.9, (w - 0.4) * 0.92], &dark(5 + i as u32));
+        for n in 0..2 {
+            let at = from + h * (n as f32 + 0.5) / 2.0;
+            c.block([0.0, at, 0.0], [w, 0.84, w * 0.92], &band(1, y, w * 0.92, (11 + i * 2 + n) as u32, if n == 0 { 0.0 } else { 0.12 }));
+        }
+        c.block([0.0, from + h * 0.5, w * 0.46 + 0.1], [0.5, h + 0.5, 0.4], &tube(1, y, up, -1.0));
     }
     for i in 0..LINKS {
-        let w = [6.1, 6.1, 5.8, 5.3, 4.6, 3.8, 2.9, 1.9][i];
-        let at = i as f32 * NEON.link;
+        let (w, at) = ([3.1, 3.1, 3.0, 2.8, 2.5, 2.1, 1.6, 1.1][i], i as f32 * NEON.link);
         let c = of(&mut m, &format!("petCola{i}"));
-        c.block([0.0, y, at + NEON.link / 2.0], [w, w * 0.92, NEON.link + 0.7], &neon_skin(2, y, at, NEON.link, up + at, 1.0, w, 51 + i as u32));
+        c.block([0.0, y, at + NEON.link * 0.5], [w - 0.4, (w - 0.4) * 0.9, NEON.link + 0.5], &dark(31 + i as u32));
+        for n in 0..3 {
+            let z = at + NEON.link * (n as f32 + 0.5) / 3.0;
+            c.block([0.0, y, z], [w, w * 0.9, 0.86], &band(2, y, w * 0.9, (41 + i * 3 + n) as u32, if (i * 3 + n) % 2 == 0 { 0.0 } else { 0.12 }));
+        }
+        c.block([0.0, y + w * 0.45 + 0.1, at + NEON.link * 0.5], [0.5, 0.4, NEON.link + 0.4], &tube(2, 0.0, up, 1.0));
+        let c = of(&mut m, &format!("petCodo{i}"));
+        c.block([0.0, y, at], [w - 0.2, (w - 0.2) * 0.9, 1.5], &dark(71 + i as u32));
+        c.block([0.0, y + w * 0.45 + 0.08, at], [0.5, 0.4, 1.2], &tube(2, 0.0, up, 1.0));
     }
     // La punta, encendida.
     let end = LINKS as f32 * NEON.link;
     let c = of(&mut m, "petCola7");
-    for (z, w) in [(0.7, 1.5), (1.9, 1.05), (2.9, 0.6)] {
-        c.block([0.0, y, end + z], [w, w, 1.3], &brush(move |s| PINK.glow(0.45 + z * 0.16 + (s.time * std::f32::consts::TAU).sin() * 0.1)));
+    for (z, w) in [(0.5, 0.8), (1.5, 0.5)] {
+        c.block([0.0, y, end + z], [w, w, 1.2], &dot(lit(TUBE[7])));
     }
 
-    // Cabeza de víbora: ancha atrás, en cuña, con el hocico cuadrado.
-    let top = y + rise * RAISED as f32;
-    let skin = |seed: u32, light: f32| slab_by(INDIGO, seed, 0.3, 0.06 + light);
-    let (lip, ivory) = (slab_by(ROYAL, 75, 0.0, 0.36), slab_by(FANG, 81, 0.2, 0.3));
-    // Arriba, el rombo de neón: cian por un lado y magenta por el otro.
-    let crown = |seed: u32| {
-        let base = slab_by(INDIGO, seed, 0.3, 0.06);
-        brush(move |s: &Spot| {
-            if s.face != Face::Up {
-                return base(s);
-            }
-            let (x, z) = (s.at[0].abs(), -s.at[2]);
-            let line = if z < 1.5 { 1.2 + (z + 3.0) * 0.5 } else { 3.4 - (z - 1.5) * 0.36 };
-            if (x - line).abs() < 0.42 && chance((z * 2.0) as i32, (s.at[0] > 0.0) as i32, 9) < 0.84 { lit(if s.at[0] > 0.0 { 0x35DFFF } else { 0xFF48EE }) } else { base(s) }
-        })
-    };
+    // Cabeza de víbora, pequeña y plana: ancha en la nuca y en cuña hasta el hocico.
+    let top = y + up;
+    let skin = |seed: u32, light: f32| slab_by(NIGHT, seed, 0.24, light);
+    let (lip, ivory) = (slab_by(DUSK, 95, 0.0, 0.2), slab_by(FANG, 81, 0.2, 0.3));
     let c = of(&mut m, "petCabeza");
-    c.block([0.0, top + 2.3, -0.6], [8.0, 4.6, 5.0], &crown(71));
-    pair(c, [3.7, top + 1.7, -0.5], [2.3, 3.6, 4.6], [0.0, 9.0, 0.0], &skin(72, 0.03));
-    c.block([0.0, top + 2.5, -4.4], [7.0, 3.9, 3.4], &crown(73));
-    c.block([0.0, top + 2.3, -7.9], [5.4, 3.1, 4.6], &skin(74, 0.04));
-    tilted(c, [0.0, top + 4.1, -6.7], [4.4, 0.8, 5.6], [7.0, 0.0, 0.0], &crown(75));
-    // Cejas del mismo azul, afiladas.
-    pair(c, [2.95, top + 4.35, -3.9], [2.3, 0.8, 4.8], [-7.0, -6.0, -13.0], &skin(76, 0.3));
-    // El labio, azul claro, de la comisura a la nariz.
-    c.block([0.0, top + 0.72, -4.4], [7.3, 0.6, 3.5], &lip);
-    c.block([0.0, top + 0.72, -7.95], [5.8, 0.6, 4.9], &lip);
-    pair(c, [3.75, top + 0.72, -0.8], [2.4, 0.6, 4.3], [0.0, 9.0, 0.0], &lip);
-    // El paladar, de rosa encendido: solo se ve al abrir la boca.
-    c.block([0.0, top + 0.36, -5.6], [4.6, 0.14, 7.4], &dot(PINK.glow(0.62)));
+    c.block([0.0, top + 1.05, -0.3], [3.7, 1.9, 3.2], &skin(83, 0.0));
+    pair(c, [1.75, top + 0.85, -0.1], [1.5, 1.5, 3.1], [0.0, 13.0, 0.0], &skin(84, 0.02));
+    c.block([0.0, top + 1.0, -2.9], [3.4, 1.6, 2.6], &skin(85, 0.0));
+    c.block([0.0, top + 0.85, -5.3], [2.5, 1.2, 2.8], &skin(86, 0.02));
+    tilted(c, [0.0, top + 1.72, -3.3], [2.3, 0.5, 6.0], [8.0, 0.0, 0.0], &skin(87, 0.06));
+    pair(c, [1.5, top + 1.86, -2.5], [0.9, 0.42, 3.6], [9.0, 9.0, -16.0], &skin(88, 0.34));
+    // El filo sube por la nuca y muere entre los ojos.
+    tilted(c, [0.0, top + 2.08, -0.7], [0.5, 0.36, 3.4], [4.0, 0.0, 0.0], &dot(lit(TUBE[0])));
+    c.block([0.0, top + 0.2, -2.9], [3.5, 0.32, 2.7], &lip);
+    c.block([0.0, top + 0.2, -5.3], [2.62, 0.32, 2.9], &lip);
+    pair(c, [1.8, top + 0.2, -0.4], [1.5, 0.32, 2.9], [0.0, 13.0, 0.0], &lip);
+    c.block([0.0, top + 0.02, -3.6], [2.3, 0.12, 5.6], &dot(PINK.at(0.05)));
     for k in [1.0, -1.0] {
-        c.block([1.15 * k, top + 2.9, -10.25], [0.75, 0.55, 0.12], &dot(rgb(0x02010C)));
-        // Dos colmillos largos y dientes pequeños detrás.
-        c.block([1.9 * k, top - 0.35, -9.2], [0.95, 1.7, 0.95], &ivory);
-        c.block([1.9 * k, top - 1.6, -9.05], [0.55, 1.2, 0.55], &ivory);
-        c.block([0.75 * k, top + 0.1, -9.8], [0.5, 0.75, 0.4], &ivory);
-        teeth(c, [2.5 * k, top + 0.3, -5.6], [2.5 * k, top + 0.3, -8.2], 3, 0.75, 0.45, -1.0, &ivory);
+        c.block([0.62 * k, top + 1.0, -6.7], [0.4, 0.3, 0.1], &dot(rgb(0x010106)));
+        // Colmillos finos, algo echados hacia atrás.
+        bar(c, [0.86 * k, top + 0.1, -6.1], [0.82 * k, top - 1.15, -5.75], 0.36, 0.36, 0.0, &ivory);
+        bar(c, [0.82 * k, top - 1.1, -5.76], [0.8 * k, top - 1.7, -5.5], 0.22, 0.22, 0.0, &ivory);
+        c.block([1.4 * k, top - 0.12, -3.2], [0.24, 0.5, 0.24], &ivory);
+        c.block([1.4 * k, top - 0.08, -2.4], [0.22, 0.4, 0.22], &ivory);
     }
-    // Ojos grandes de lavanda: dan la vuelta a la esquina, se ven de frente y de lado.
-    let eye = brush(|s: &Spot| {
-        let u = s.uv()[0];
-        let slit = if s.face == Face::North { false } else { (0.36..0.6).contains(&u) };
-        if slit { rgb(0x05030F) } else if s.y * 5 < s.h * 2 { lit(0xFFF2FF) } else { lit(0xDDB4F2) }
-    });
-    stare(&mut m, "", [3.35, top + 2.75, -4.95], [1.0, 1.9, 2.5], [0.0, 0.0, 0.0], &eye, &skin(78, 0.1));
+    // Una rendija de lavanda, y nada más.
+    let eye = brush(|s: &Spot| if s.uv()[0] > 0.3 && s.uv()[0] < 0.75 || s.face == Face::North { lit(0xF3E2FF) } else { lit(0xB98CF0) });
+    stare(&mut m, "", [1.62, top + 1.26, -3.0], [0.46, 0.46, 1.7], [13.0, 6.0, 0.0], &eye, &skin(89, 0.0));
     let c = of(&mut m, "petBoca");
-    c.block([0.0, top - 0.35, -4.9], [5.6, 1.3, 8.0], &skin(79, 0.0));
-    c.block([0.0, top + 0.02, -4.9], [5.9, 0.5, 8.2], &lip);
-    c.block([0.0, top + 0.32, -4.9], [4.4, 0.16, 7.2], &dot(PINK.glow(0.42)));
+    c.block([0.0, top - 0.24, -2.4], [3.1, 0.5, 3.6], &skin(90, 0.0));
+    c.block([0.0, top - 0.24, -5.2], [2.2, 0.46, 2.7], &skin(91, 0.02));
+    c.block([0.0, top - 0.04, -2.4], [3.2, 0.18, 3.7], &lip);
+    c.block([0.0, top - 0.04, -5.2], [2.3, 0.18, 2.8], &lip);
+    c.block([0.0, top + 0.06, -3.7], [1.9, 0.08, 5.0], &over(dot(rgb(0x3A0A34)), |s| (s.at[0].abs() > 0.7).then(|| PINK.at(0.05))));
     for k in [1.0, -1.0] {
-        c.block([1.95 * k, top + 0.75, -8.3], [0.55, 1.1, 0.55], &ivory);
+        c.block([0.8 * k, top + 0.28, -6.2], [0.22, 0.56, 0.22], &ivory);
     }
-    tongue(&mut m, [0.0, top + 0.6, -7.6], 6.4, 0xFF5BEA);
+    tongue(&mut m, [0.0, top + 0.1, -5.4], 5.2, 0xFF5BEA);
 
     // Al sisear, un anillo de neón le sube por el cuello y sale por la boca.
-    for i in 0..RAISED {
-        let (w, at) = ([6.1, 5.7, 5.2, 4.8, 4.4][i], y + rise * (i as f32 + 0.45));
-        let name = format!("petFuegoAro{i}");
-        let on = format!("math.clamp(1.3 - math.abs({} - {}) * 1.1, 0, 1)", q(STAR), i + 2);
-        let b = m.bone(&name, &format!("petAlto{i}"), [0.0, at, 0.0]);
+    for i in 0..RAISED * 2 {
+        let (piece, at) = (i / 2, y + rise * (0.25 + 0.5 * i as f32));
+        let w = thick[piece];
+        let on = format!("math.clamp(1.3 - math.abs({} - {:.2}) * 1.1, 0, 1) * {}", q(STAR), 1.8 + i as f32 * 0.5, q(STAR + 2));
+        let b = m.bone(&format!("petFuegoAro{i}"), &format!("petAlto{piece}{}", if i % 2 == 1 && piece + 1 < RAISED { "b" } else { "" }), [0.0, at, 0.0]);
         (b.motion.scale, b.glow) = ([on.clone(), on.clone(), on], true);
         let (paint, out) = (dot(PINK.glow(0.8)), w * 0.5 + 0.35);
         for k in [1.0, -1.0] {
-            b.block([out * k, at, 0.0], [0.5, 0.8, out * 2.0 + 0.5], &paint);
-            b.block([0.0, at, out * 0.94 * k], [out * 2.0 + 0.5, 0.8, 0.5], &paint);
+            b.block([out * k, at, 0.0], [0.4, 0.6, out * 2.0 + 0.4], &paint);
+            b.block([0.0, at, out * k], [out * 2.0 + 0.4, 0.6, 0.4], &paint);
         }
     }
-    echo(&mut m, "", [0.0, top + 0.6, -10.0], STAR + 1, PINK);
+    echo(&mut m, "", [0.0, top + 0.2, -7.0], STAR + 1, PINK);
     m
 }
 

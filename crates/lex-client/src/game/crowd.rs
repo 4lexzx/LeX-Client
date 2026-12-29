@@ -6,14 +6,17 @@
 //! ello: mientras llegue para todos no cambia nada, y cuando no llega, los de
 //! cerca siguen igual y los de lejos se turnan. Moverse y girar no depende de
 //! esto, así que nadie va a saltos: solo su gesto se calcula menos veces.
+//!
+//! El juego dibuja de dos maneras: a quien lleva algo que se anima aparte, de uno
+//! en uno; a los demás, a todos los de un mismo modelo de una vez.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use super::offsets::Poses;
+use super::offsets::{Crowd, Poses};
 use crate::hook::{Original, inline};
 use crate::{info, warning};
 
@@ -33,6 +36,11 @@ const PLACE: usize = 0x10;
 const MENU: u32 = 2;
 /// El guion que se ejecuta antes de animar, por la huella de su nombre.
 const BEFORE: u64 = mark("pre_animation");
+/// En la lista de los que van de una vez, lo que ocupa cada uno y dónde está.
+const ENTRY: usize = 24;
+const WHO: usize = 16;
+/// Con ellos lo que no es calcular la postura no se puede medir por separado.
+const BARE: f32 = 1e-6;
 
 /// La huella con la que el juego reconoce un nombre.
 const fn mark(name: &str) -> u64 {
@@ -46,9 +54,14 @@ const fn mark(name: &str) -> u64 {
 
 type Draw = unsafe extern "system" fn(usize, usize, *const usize) -> usize;
 type Script = unsafe extern "system" fn(usize, *const u64, usize, *mut f32) -> u8;
+type Two = unsafe extern "system" fn(usize, usize) -> usize;
+type Body = unsafe extern "system" fn(usize) -> usize;
 
 static DRAW: Original = Original::new();
 static SCRIPT: Original = Original::new();
+static MANY: Original = Original::new();
+static POSE: Original = Original::new();
+static EARLY: Original = Original::new();
 static ON: AtomicBool = AtomicBool::new(true);
 /// Tu jugador: ese se anima siempre.
 static ME: AtomicUsize = AtomicUsize::new(0);
@@ -58,14 +71,28 @@ static PEOPLE: Mutex<Option<People>> = Mutex::new(None);
 thread_local! {
     /// Se está dibujando a alguien con la postura que ya tenía.
     static RESTING: Cell<bool> = const { Cell::new(false) };
+    /// Los que se están dibujando de una vez.
+    static LOT: RefCell<Lot> = const { RefCell::new(Lot { open: false, frame: 0, last: 0, given: 0, rest: Vec::new(), spent: Vec::new() }) };
 }
 
-#[derive(Clone, Copy, Debug)]
+struct Lot {
+    open: bool,
+    frame: u64,
+    last: usize,
+    given: usize,
+    /// Quienes siguen con la postura que tenían, y lo que ha costado cada cosa
+    /// de los demás.
+    rest: Vec<usize>,
+    spent: Vec<(usize, f32)>,
+}
+
+#[derive(Clone, Debug)]
 struct At {
     body: usize,
     menu: usize,
     last: usize,
     frame: usize,
+    many: Option<Crowd>,
 }
 
 /// Alguien de los que se ven.
@@ -180,6 +207,20 @@ impl People {
             *c = if *c > 0.0 { *c + (time.min(*c * 3.0) - *c) * 0.1 } else { time.min(2e-3) };
         }
     }
+
+    /// Lo que ha costado la postura de quien se dibuja con otros.
+    fn learn(&mut self, body: usize, time: f32) {
+        if let Some(one) = self.all.get_mut(&body) {
+            one.cost[1] = BARE;
+        }
+        self.took(body, false, time + BARE);
+    }
+}
+
+/// De la cámara a lo más cercano de una caja.
+fn distance(eye: [f32; 3], space: [f32; 6]) -> f32 {
+    let far = (0..3).map(|i| (eye[i] - eye[i].max(space[i]).min(space[i + 3])).powi(2)).sum::<f32>().sqrt();
+    if far.is_finite() { far } else { 0.0 }
 }
 
 /// Tu jugador.
@@ -214,7 +255,8 @@ unsafe extern "system" fn draw(this: usize, context: usize, data: *const usize) 
 /// asunto de LeX.
 unsafe fn turn(data: *const usize) -> Option<(usize, bool)> {
     unsafe {
-        let at = (*AT.try_lock().ok()?)?;
+        let at = AT.try_lock().ok()?;
+        let at = at.as_ref()?;
         let (actor, body) = (*data, *data.byte_add(at.body));
         if actor == 0 || body == 0 || actor == ME.load(Ordering::Relaxed) || *((body + at.menu) as *const u32) == MENU {
             return None;
@@ -247,14 +289,154 @@ unsafe extern "system" fn script(resource: usize, name: *const u64, params: usiz
     }
 }
 
+unsafe extern "system" fn draw_many(lot: usize, context: usize) -> usize {
+    unsafe {
+        let real = MANY.get::<Two>();
+        if !ON.load(Ordering::Relaxed) || !crate::active() || crate::log::guard("lote", || choose(lot, context)).flatten().is_none() {
+            return real(lot, context);
+        }
+        let out = real(lot, context);
+        LOT.with_borrow_mut(|lot| {
+            lot.open = false;
+            lot.spent.sort_unstable_by_key(|s| s.0);
+            if let Ok(mut all) = PEOPLE.try_lock() {
+                let all = all.get_or_insert_default();
+                for one in lot.spent.chunk_by(|a, b| a.0 == b.0) {
+                    all.learn(one[0].0, one.iter().map(|s| s.1).sum());
+                }
+            }
+        });
+        out
+    }
+}
+
+/// Decide a quiénes de los que van a dibujarse de una vez les vale la postura que
+/// tienen.
+unsafe fn choose(lot: usize, context: usize) -> Option<()> {
+    unsafe {
+        let at = AT.try_lock().ok()?;
+        let at = at.as_ref()?;
+        let many = at.many.as_ref()?;
+        let [from, to] = *((lot + many.list as usize) as *const [usize; 2]);
+        let count = to.checked_sub(from)? / ENTRY;
+        if from == 0 || !(1..=4096).contains(&count) {
+            return None;
+        }
+        let view = *((*(context as *const usize) + many.camera[0] as usize) as *const usize);
+        if view == 0 {
+            return None;
+        }
+        let eye = *((view + many.camera[1] as usize) as *const [f32; 3]);
+        let (frame, me) = (*(at.frame as *const u64), ME.load(Ordering::Relaxed));
+        let mut people = PEOPLE.try_lock().ok()?;
+        let people = people.get_or_insert_default();
+        if people.frame != frame {
+            people.begin(frame, Instant::now());
+        }
+        // Se le pregunta al juego por cada uno: mientras, la lista no está prestada.
+        let (mut rest, mut spent) = LOT.with_borrow_mut(|lot| (std::mem::take(&mut lot.rest), std::mem::take(&mut lot.spent)));
+        rest.clear();
+        spent.clear();
+        for i in 0..count {
+            let actor = *((from + i * ENTRY + WHO) as *const usize);
+            if actor == 0 || actor == me {
+                continue;
+            }
+            let body = (*((*(actor as *const usize) + many.body as usize) as *const Body))(actor);
+            if body == 0 || *((body + at.menu) as *const u32) == MENU {
+                continue;
+            }
+            let space = *((actor + many.bounds as usize) as *const *const [f32; 6]);
+            let far = if space.is_null() { 0.0 } else { distance(eye, *space) };
+            let last = (body + at.last) as *mut u64;
+            if people.rests(body, frame, *last, far) {
+                // Así tampoco se le cuenta el tiempo: lo hará la próxima vez.
+                *last = frame;
+                rest.push(body);
+            }
+        }
+        LOT.with_borrow_mut(|lot| *lot = Lot { open: true, frame, last: at.last, given: many.given as usize, rest, spent });
+        Some(())
+    }
+}
+
+/// Si se está dibujando a muchos de una vez y a este le vale la postura que tiene.
+/// Recibe a quién con lo que haya que restarle.
+fn resting(who: impl Fn(&Lot) -> usize) -> Option<(usize, bool)> {
+    LOT.with_borrow(|lot| {
+        lot.open.then(|| {
+            let body = who(lot);
+            (body, lot.rest.contains(&body))
+        })
+    })
+}
+
+/// Apunta lo que cuesta algo de alguien.
+fn timed(body: usize, what: impl FnOnce() -> usize) -> usize {
+    let from = Instant::now();
+    let out = what();
+    let time = from.elapsed().as_secs_f32();
+    LOT.with_borrow_mut(|lot| lot.spent.push((body, time)));
+    out
+}
+
+unsafe extern "system" fn pose(what: usize, how: usize) -> usize {
+    unsafe {
+        let real = POSE.get::<Two>();
+        match resting(|_| *(what as *const usize)) {
+            None => real(what, how),
+            Some((body, false)) => timed(body, || real(what, how)),
+            Some((body, true)) => {
+                // El juego la vuelve a pedir justo antes de dibujar.
+                let (last, frame) = LOT.with_borrow(|lot| (lot.last, lot.frame));
+                *((body + last) as *mut u64) = frame;
+                0
+            }
+        }
+    }
+}
+
+/// El guion de antes de animar, de los que van de una vez. Lo que da no se usa.
+unsafe extern "system" fn early(script: usize, given: usize) -> usize {
+    unsafe {
+        let real = EARLY.get::<Two>();
+        match resting(|lot| given.wrapping_sub(lot.given)) {
+            None => real(script, given),
+            Some((body, false)) => timed(body, || real(script, given)),
+            Some((_, true)) => 0,
+        }
+    }
+}
+
+/// Cambia una sola llamada del juego por la nuestra.
+unsafe fn divert(call: usize, ours: usize, real: &Original) -> Option<()> {
+    unsafe {
+        let old: [u8; 5] = super::memory::read(call)?;
+        if old[0] != 0xE8 {
+            return None;
+        }
+        real.set((call as i64 + 5 + i64::from(i32::from_le_bytes(old[1..].try_into().ok()?))) as usize as *const ());
+        // No llega hasta aquí de un salto: pasa por un sitio cercano.
+        let near = inline::near_block(call)?;
+        std::ptr::copy_nonoverlapping([0xFF, 0x25, 0, 0, 0, 0].as_ptr(), near, 6);
+        near.add(6).cast::<usize>().write_unaligned(ours);
+        let to = i32::try_from(near as i64 - (call as i64 + 5)).ok()?;
+        inline::patch((call + 1) as *mut u8, &to.to_le_bytes()).ok()
+    }
+}
+
 pub fn install(base: usize, p: &Poses) {
-    *AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(At { body: p.body as usize, menu: p.menu as usize, last: p.last as usize, frame: base + p.frame as usize });
+    *AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(At { body: p.body as usize, menu: p.menu as usize, last: p.last as usize, frame: base + p.frame as usize, many: p.crowd.clone() });
     let hook = |at: u32, ours: *const (), real: &Original| unsafe { inline::install((base + at as usize) as *const u8, ours, real) };
     // Primero el guion: sin él, saltarse una postura dejaría a medias a quien se dibuja.
     match hook(p.script, script as *const (), &SCRIPT).and_then(|()| hook(p.draw, draw as *const (), &DRAW)) {
-        Ok(()) => info!("multitudes ligeras: listo"),
+        Ok(()) => info!("multitudes ligeras: de uno en uno"),
         Err(e) => warning!("multitudes ligeras: {e:?}"),
     }
+    let Some(c) = &p.crowd else { return warning!("multitudes ligeras: no se encontró cómo se dibuja a muchos") };
+    // Aquí también lo último es quien decide.
+    let done = unsafe { divert(base + c.before as usize, early as *const () as usize, &EARLY) }.is_some() && hook(c.pose, pose as *const (), &POSE).and_then(|()| hook(c.draw, draw_many as *const (), &MANY)).is_ok();
+    if done { info!("multitudes ligeras: de una vez") } else { warning!("multitudes ligeras: de una vez no se pudo") }
 }
 
 /// Cómo va el reparto.
@@ -282,6 +464,26 @@ mod tests {
     /// Lo que se gasta por fotograma con ese reparto.
     fn spent(all: &[One]) -> f32 {
         all.iter().map(|o| o.saves() * o.rate).sum()
+    }
+
+    #[test]
+    fn far_is_up_to_the_nearest_side() {
+        let space = [10.0, 0.0, -0.3, 10.6, 1.8, 0.3];
+        assert_eq!(distance([0.0, 1.0, 0.0], space), 10.0);
+        assert_eq!(distance([10.2, 1.0, 0.0], space), 0.0);
+        assert!((distance([10.3, 4.8, 4.3], space) - 5.0).abs() < 1e-4);
+        assert_eq!(distance([f32::NAN; 3], [f32::NAN; 6]), 0.0);
+    }
+
+    /// A quien se dibuja con otros se le mide solo la postura: es lo que se ahorra.
+    #[test]
+    fn those_drawn_together_save_their_whole_pose() {
+        let mut p = People::default();
+        p.rests(1, 5, 4, 10.0);
+        for _ in 0..60 {
+            p.learn(1, 220e-6);
+        }
+        assert!((p.all[&1].saves() - 220e-6).abs() < 1e-6, "{:?}", p.all[&1]);
     }
 
     /// Son las que lleva escritas el propio juego.

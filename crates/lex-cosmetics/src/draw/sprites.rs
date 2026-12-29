@@ -1,6 +1,6 @@
 //! Carteles con transparencia y brillo: con ellos se ven las partículas.
 
-use super::{Canvas, FAR, Quad, View};
+use super::{Band, Canvas, FAR, View};
 use crate::model::{Picture, Rgba, V3};
 
 /// Cómo se junta con lo que tiene detrás.
@@ -36,9 +36,9 @@ impl View {
 
 /// Uno, listo para pintar. En cada punto de la imagen, lo cerca que está y su
 /// sitio en el dibujo son planos: valor en el origen, por columna y por fila.
-struct Ready {
+pub(super) struct Ready {
     /// De qué fila a qué fila.
-    rows: [f32; 2],
+    pub(super) rows: [f32; 2],
     near: [f32; 3],
     /// Píxel del dibujo, por lo cerca que está.
     u: [f32; 3],
@@ -81,15 +81,16 @@ impl Ready {
     }
 
     /// Cuántos puntos ocupa, más o menos.
-    fn area(&self, w: f32, h: f32) -> f32 {
+    pub(super) fn area(&self) -> f32 {
         let k = (self.u[1] * self.v[2] - self.u[2] * self.v[1]).abs() / (self.near[0] * self.near[0]).max(1e-6);
-        (self.size[0] * self.size[1] / k.max(1e-9)).min(w * h)
+        self.size[0] * self.size[1] / k.max(1e-9)
     }
 
-    /// La parte que cae en unas filas, de las que `top` es la primera.
-    fn paint(&self, sheet: &Picture, w: usize, top: usize, color: &mut [Rgba], near: &[f32]) {
+    /// La parte que cae en unas filas.
+    pub(super) fn paint(&self, sheet: &Picture, band: &mut Band) {
+        let (w, top) = (band.w, band.top);
         let first = top.max(self.rows[0].max(0.0) as usize);
-        let last = (top + color.len() / w).min(self.rows[1].max(0.0) as usize + 1);
+        let last = (top + band.spans.len()).min(self.rows[1].max(0.0) as usize + 1);
         for y in first..last {
             let py = y as f32 + 0.5;
             let at = |p: [f32; 3]| [p[0] + p[2] * py, p[1]];
@@ -112,9 +113,10 @@ impl Ready {
             if a >= b {
                 continue;
             }
+            band.mark(y - top, a, b);
             let row = (y - top) * w;
             let still = if self.flat { 1.0 / (n[0] + n[1] * (a + b) as f32 * 0.5) } else { 0.0 };
-            for (x, (old, &before)) in (a..b).zip(color[row + a..row + b].iter_mut().zip(&near[row + a..row + b])) {
+            for (x, (old, &before)) in (a..b).zip(band.color[row + a..row + b].iter_mut().zip(&band.near[row + a..row + b])) {
                 let px = x as f32 + 0.5;
                 let here = n[0] + n[1] * px;
                 if here <= before {
@@ -159,51 +161,8 @@ impl Ready {
 }
 
 impl Canvas {
-    /// Los cuadriláteros y, encima, las partículas con su hoja de dibujos.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_with(&mut self, quads: &[Quad], textures: &[&Picture], sprites: &[Sprite], sheet: &Picture, view: View, w: usize, h: usize, soft: usize) -> Picture {
-        let mut out = self.render(quads, textures, view, w, h, soft);
-        let ready = self.ready(sprites, View { zoom: view.zoom * soft as f32, ..view });
-        // Las filas en las que hay alguna, enteras, y cuánto hay que pintar.
-        let edge = |v: f32| (v.clamp(0.0, self.h as f32) as usize).div_ceil(soft).min(h);
-        let (low, high) = ready.iter().fold((f32::MAX, f32::MIN), |(l, h), r| (l.min(r.rows[0]), h.max(r.rows[1])));
-        let (first, last) = (edge(low).saturating_sub(1), edge(high + 1.0));
-        if ready.is_empty() || first >= last || w == 0 {
-            return out;
-        }
-        let work: f32 = ready.iter().map(|r| r.area(self.w as f32, self.h as f32)).sum();
-        // En trozos de unas filas, repartidos si hay mucho: ninguno toca lo de otro.
-        const ROWS: usize = 12;
-        let wide = self.w * ROWS * soft;
-        let skip = first * soft * self.w;
-        let parts = self.color[skip..last * soft * self.w].chunks_mut(wide).zip(self.near[skip..].chunks(wide)).zip(out.px[first * w..last * w].chunks_mut(ROWS * w));
-        let lanes = ((work / 200_000.0) as usize).clamp(1, std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4)));
-        let mut hands: Vec<Vec<_>> = (0..lanes).map(|_| Vec::new()).collect();
-        for (i, part) in parts.enumerate() {
-            hands[i % lanes].push((i, part));
-        }
-        let (ready, wide) = (&ready, self.w);
-        let work = |parts: Vec<(usize, ((&mut [Rgba], &[f32]), &mut [Rgba]))>| {
-            for (i, ((color, near), out)) in parts {
-                let top = (first + i * ROWS) * soft;
-                for r in ready {
-                    r.paint(sheet, wide, top, color, near);
-                }
-                shrink(color, wide, out, soft);
-            }
-        };
-        let mine = hands.pop().unwrap_or_default();
-        std::thread::scope(|s| {
-            for h in hands {
-                s.spawn(|| work(h));
-            }
-            work(mine);
-        });
-        out
-    }
-
     /// Los que se ven, del más lejano al más cercano.
-    fn ready(&self, all: &[Sprite], view: View) -> Vec<Ready> {
+    pub(super) fn ready(&self, all: &[Sprite], view: View) -> Vec<Ready> {
         let eye = view.eye();
         let middle = [self.w as f32 / 2.0, self.h as f32 / 2.0];
         let mut order: Vec<(f32, Ready)> = all
@@ -223,31 +182,9 @@ impl Canvas {
     }
 }
 
-/// Junta los puntos de más en píxeles. Lo que hay en cada punto ya va
-/// multiplicado por lo que tapa.
-fn shrink(from: &[Rgba], wide: usize, out: &mut [Rgba], soft: usize) {
-    let (all, w) = ((soft * soft) as u32, wide / soft);
-    for (y, line) in out.chunks_mut(w).enumerate() {
-        for (x, px) in line.iter_mut().enumerate() {
-            let mut sum = [0u32; 4];
-            for j in 0..soft {
-                let at = (y * soft + j) * wide + x * soft;
-                for c in &from[at..at + soft] {
-                    for i in 0..4 {
-                        sum[i] += u32::from(c[i]);
-                    }
-                }
-            }
-            if sum[3] > 0 {
-                let c = |i: usize| (sum[i] * 255 / sum[3]).min(255) as u8;
-                *px = [c(0), c(1), c(2), (sum[3] / all) as u8];
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::Quad;
     use super::*;
 
     fn one(mix: Mix, alpha: f32, back: bool) -> [u8; 4] {

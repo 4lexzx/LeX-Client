@@ -434,6 +434,33 @@ fn main() {
                 cells.push(w.stage.draw(View { yaw, pitch, center: [c[0], c[1] + if c[1] > 6.0 { 2.0 } else { 7.0 }, c[2]], zoom: height.unwrap_or(11.0) }, cw, ch, 2));
             }
         }
+        // Una sola vista sin fondo, para ponerla al lado de otra: ficha <id> <vuelta>
+        // <altura de la cámara> <aumento> <altura del centro> [luz] [alto] [Acto segundo].
+        "ficha" => {
+            let p = pets::all().find(|p| some.contains(&p.id)).expect("qué mascota");
+            let act = Act::ALL.into_iter().find(|a| some.iter().any(|s| format!("{a:?}") == *s));
+            let pitch = height.unwrap_or(-10.0);
+            let [zoom, y, light, tall, at] = [16.0, 9.0, 0.4, 610.0, 0.0].map(|v| numbers.next().unwrap_or(v));
+            let tall = tall as usize;
+            let mut w = Walk::new(p, None);
+            w.stage.light = light;
+            w.hold();
+            w.run(1.6, Doing::default(), None);
+            for _ in 0..120 {
+                if w.shown()[1] < 6.0 || w.shown()[WING] > 34.0 {
+                    break;
+                }
+                w.run(1.0 / 60.0, Doing::default(), None);
+            }
+            if let Some(act) = act {
+                w.run(0.02, Doing::default(), Some(act));
+                w.run(at, Doing::default(), None);
+            }
+            let up = w.center();
+            let pic = w.stage.draw(View { yaw: number.unwrap_or(35.0), pitch, center: [0.0, up + y, 0.0], zoom }, tall * 270 / 305, tall, 2);
+            std::fs::write(&a[2], encode(&pic)).unwrap();
+            return;
+        }
         // Contigo: quieto, andando, corriendo, saltando, girando y parando.
         "paseo" => {
             (cw, ch, across) = (330, 260, 6);

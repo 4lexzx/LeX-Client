@@ -504,6 +504,8 @@ pub(super) fn reaper(b: &Beast, m: &Brain) -> Pose {
             // El humo salta dos veces: donde se va y donde aparece.
             out[STAR] = if t < 2.05 { ((t - 1.08) / 0.95).clamp(0.0, 1.0) } else { ((t - 2.12) / 1.1).clamp(0.0, 1.0) };
             out[STAR + 1] = ease(2.36, 3.4, t);
+            // Se apagan antes de acabar: al volver a su postura no se repiten del revés.
+            out[STAR + 2] = during(t, 1.0, 3.6, 0.08);
         }
         Act::Star if m.doing(Star::Ritual) => {
             // Se enciende un círculo en el suelo, se eleva sobre él dando una vuelta y
@@ -535,8 +537,8 @@ pub(super) fn reaper(b: &Beast, m: &Brain) -> Pose {
             let back = during(t, 0.0, 0.62, 0.34);
             let cut = ease(0.56, 0.74, t);
             let home = ease(1.05, m.long, t);
-            let swing = 74.0 * back - 128.0 * cut * (1.0 - home);
-            out[BODY_W] += 30.0 * back - 46.0 * cut * (1.0 - home);
+            let swing = 54.0 * back - 98.0 * cut * (1.0 - home);
+            out[BODY_W] += 50.0 * back - 76.0 * cut * (1.0 - home);
             out[SCYTHE + 1] += swing;
             out[SCYTHE] += -16.0 * back + 12.0 * cut * (1.0 - home);
             out[SCYTHE + 2] += 14.0 * back - 34.0 * cut * (1.0 - home);
@@ -615,14 +617,22 @@ pub(super) fn reaper(b: &Beast, m: &Brain) -> Pose {
     out[BODY_Y] -= sunk * b.deep;
     // Ya hundida del todo no se dibuja: en el juego podría verse por un hueco.
     out[REAR_P] = (1.0 - ease(0.93, 0.985, sunk)) * (1.0 - gone);
+    if m.temper.star == Star::Shroud {
+        // Con esa capucha, la cabeza gira poco: es solemne.
+        neck[1] *= 0.5;
+        out[HEAD_W] *= 0.5;
+        out[HEAD_R] *= 0.4;
+    }
     bend(&mut out, neck[0], neck[1], 0.0);
     // El manto se queda atrás: arrastra al correr y se levanta al caer.
     hem.lift += out[BODY_P] * -0.5 + fall * 30.0 - low * 6.0;
     hem.put(b, &mut out);
     let mut w = wings(m, 1.0, show, m.flap);
     if m.temper.star == Star::Shroud {
-        // Las suyas son enormes: apenas baten, siempre abiertas del todo.
-        w[0] = 12.0 + (w[0] - 8.0) * 0.5;
+        // Las suyas son enormes y van siempre abiertas: baten despacio y de una pieza.
+        let at = |late: f32| (m.flap * TAU - late).sin();
+        let shiver = (c * 30.0).sin() * show;
+        w = [9.0 + at(0.0) * 13.0 - 9.0 * show, 1.0 - at(0.5) * 7.0 - 11.0 * show, 0.0, 0.0, 1.0, 3.0 * show - at(1.0) * 6.0, shiver * 2.0 - at(1.6) * 9.0, w[7]];
     }
     if wrap > 0.0 {
         let shut = [-86.0 + (c * 1.9).sin() * 2.0, 8.0, 0.0, 0.0, 1.0, -36.0, -42.0, 0.0];

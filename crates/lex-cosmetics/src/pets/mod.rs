@@ -55,7 +55,9 @@ const fn beats(t: Temper, beat: f32) -> Temper {
 }
 
 /// En qué orden salen en el menú, y con ello su número en el paquete.
-const ORDER: [&str; 17] = [
+const ORDER: [&str; 20] = [
+    "pet-reaper",
+    "pet-deathangel",
     "pet-skulldemon",
     "pet-demon",
     "pet-blackdragon",
@@ -70,16 +72,14 @@ const ORDER: [&str; 17] = [
     "pet-vampirecat",
     "pet-crow",
     "pet-bonebat",
+    "pet-neonsnake",
     "pet-cobra",
     "pet-blackwidow",
     "pet-blackhole",
 ];
 
-/// Las que se están rehaciendo: todavía no salen.
-const LATER: [&str; 3] = ["pet-reaper", "pet-deathangel", "pet-neonsnake"];
-
 pub fn all() -> impl Iterator<Item = &'static Pet> {
     let every = || reapers::ALL.iter().chain(&snakes::ALL).chain(&beasts::ALL).chain(&fliers::ALL).chain(&crow::ALL).chain(&dragons::ALL).chain(&cat::ALL).chain(&hole::ALL).chain(&prowlers::ALL);
-    debug_assert!(every().all(|p| ORDER.contains(&p.id) != LATER.contains(&p.id)), "hay mascotas sin sitio en el menú");
+    debug_assert_eq!(every().count(), ORDER.len(), "hay mascotas sin sitio en el menú");
     ORDER.iter().map(move |id| every().find(|p| p.id == *id).unwrap_or_else(|| panic!("falta {id}")))
 }

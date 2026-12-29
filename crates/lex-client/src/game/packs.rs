@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
-use super::memory::{read, text};
+use super::memory::{read, read_into, text};
 use super::offsets::Packs;
 use crate::hook::{Original, inline};
 use lex_pack::source::Chosen;
@@ -36,6 +36,8 @@ struct Stack {
 /// Tamaño de cada elemento y dónde guarda el paquete.
 const ITEM: usize = 0x120;
 const PACK: usize = 0xF8;
+/// Cuántos campos se miran de quien lleva los paquetes; tiene más.
+const FIELDS: usize = 0x130 / 8;
 /// Camino desde un elemento hasta el identificador de su paquete.
 const KNOWN_PATH: [usize; 5] = [PACK, 0, 8, 0, 0x150];
 /// Qué variante del paquete se eligió, y lo que mide la ficha de cada una.
@@ -61,6 +63,11 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static OTHERS: AtomicU8 = AtomicU8::new(0);
 static NEEDED: Mutex<Vec<Uuid>> = Mutex::new(Vec::new());
 static PATH: Mutex<Option<Vec<usize>>> = Mutex::new(None);
+/// No hace falta buscar más el camino: o ya llevó a LeX, o se buscó y no estaba.
+static SETTLED: AtomicBool = AtomicBool::new(false);
+/// Quien lleva los paquetes de tu juego. En un mundo tuyo hay además otro, el del
+/// propio mundo, que no dibuja nada.
+static MINE: AtomicUsize = AtomicUsize::new(0);
 /// Tus paquetes la última vez que se miró: el de LeX está hecho sobre ellos.
 static BELOW: Mutex<Option<Vec<Chosen>>> = Mutex::new(None);
 static ALLOW: AtomicU32 = AtomicU32::new(0);
@@ -149,10 +156,17 @@ unsafe extern "C" fn compose(manager: *mut u8, full: *mut Stack, global: *const 
         let forced = *allow == 0;
         let result = original(manager, full, global, level);
         if ENABLED.load(Ordering::Relaxed) {
-            crate::log::guard("lista de paquetes", || arrange(full, global, items(level), forced));
+            let own = holds(manager, full).then_some(manager as usize);
+            crate::log::guard("lista de paquetes", || arrange(full, global, items(level), forced, own));
         }
         result
     }
+}
+
+/// Si la lista es la que se usa de verdad: la guarda quien lleva los paquetes. El
+/// juego hace otras de paso, por ejemplo mientras eliges en sus ajustes.
+unsafe fn holds(manager: *const u8, full: *const Stack) -> bool {
+    unsafe { (0..FIELDS).any(|i| *manager.cast::<usize>().add(i) == full as usize) }
 }
 
 unsafe fn items(stack: *const Stack) -> usize {
@@ -213,9 +227,10 @@ fn valid(id: &Uuid) -> bool {
     id[0] != 0 && id[1] != 0
 }
 
-/// Identificador de cada elemento de tu lista. El camino conocido se comprueba
-/// primero; si una versión nueva lo cambió, se busca otro que lleve a LeX.
-unsafe fn identify(global: *const Stack, lex: &Uuid) -> Option<Vec<Uuid>> {
+/// Identificador de cada elemento de tu lista, si LeX está en ella. El camino
+/// conocido se comprueba primero; si una versión nueva lo cambió, se busca otro que
+/// lleve a LeX.
+unsafe fn identify(global: *const Stack, lex: &Uuid, search: bool) -> Option<Vec<Uuid>> {
     unsafe {
         let count = items(global);
         let all = |path: &[usize]| -> Option<Vec<Uuid>> {
@@ -225,7 +240,13 @@ unsafe fn identify(global: *const Stack, lex: &Uuid) -> Option<Vec<Uuid>> {
         };
         let mut saved = PATH.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ids) = saved.as_deref().and_then(&all).or_else(|| all(&KNOWN_PATH)) {
+            SETTLED.store(true, Ordering::Relaxed);
             return Some(ids);
+        }
+        // Buscar es lento y el juego espera: una sola vez, y en la lista de verdad.
+        // Quien no tenga LeX en la suya no puede pagarlo cada vez.
+        if count == 0 || !search || SETTLED.swap(true, Ordering::Relaxed) {
+            return None;
         }
         for i in 0..count {
             for path in discover(item(global, i) as usize, lex) {
@@ -240,6 +261,15 @@ unsafe fn identify(global: *const Stack, lex: &Uuid) -> Option<Vec<Uuid>> {
     }
 }
 
+/// Los números que se puedan leer seguidos desde ahí.
+fn words(at: usize, count: usize) -> Vec<u64> {
+    let mut raw = vec![0u8; count * 8];
+    if !read_into(at, &mut raw) {
+        return (0..count).map_while(|i| read(at + i * 8)).collect();
+    }
+    raw.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default())).collect()
+}
+
 /// Caminos de punteros (hasta 4 saltos) desde `start` hasta `needle`.
 fn discover(start: usize, needle: &Uuid) -> Vec<Vec<usize>> {
     let mut found = Vec::new();
@@ -249,7 +279,7 @@ fn discover(start: usize, needle: &Uuid) -> Vec<Vec<usize>> {
         let mut next = Vec::new();
         for (at, path) in level {
             let size = if depth == 0 { ITEM / 8 } else { 64 };
-            let words: Vec<u64> = (0..size).map_while(|i| read::<u64>(at + i * 8)).collect();
+            let words = words(at, size);
             for (i, w) in words.iter().enumerate() {
                 let mut here = path.clone();
                 here.push(i * 8);
@@ -265,15 +295,25 @@ fn discover(start: usize, needle: &Uuid) -> Vec<Vec<usize>> {
     found
 }
 
-unsafe fn arrange(full: *mut Stack, global: *const Stack, server: usize, forced: bool) {
+/// `own` es quien lleva los paquetes, si la lista es la que va a usar.
+unsafe fn arrange(full: *mut Stack, global: *const Stack, server: usize, forced: bool, own: Option<usize>) {
     unsafe {
-        VERSION.fetch_add(1, Ordering::Relaxed);
         let mut status = Status { server, forced, placed: false, seen: true };
         let count = items(global);
-        if count > 0
-            && let Some(ids) = identify(global, &lex_core::PACK_ID)
-        {
-            follow_yours((0..count).filter(|i| ids[*i] != lex_core::PACK_ID).map(|i| (spell_uuid(&ids[i]), variant(item(global, i) as usize))).collect());
+        let ids = identify(global, &lex_core::PACK_ID, own.is_some());
+        let mine = own.is_some_and(|manager| {
+            if ids.is_some() {
+                MINE.store(manager, Ordering::Relaxed);
+            }
+            [0, manager].contains(&MINE.load(Ordering::Relaxed))
+        });
+        if mine {
+            VERSION.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(ids) = ids {
+            if mine {
+                follow_yours((0..count).filter(|i| ids[*i] != lex_core::PACK_ID).map(|i| (spell_uuid(&ids[i]), variant(item(global, i) as usize))).collect());
+            }
             let insert: Insert = std::mem::transmute(INSERT.load(Ordering::Relaxed));
             let erase: Erase = std::mem::transmute(ERASE.load(Ordering::Relaxed));
             let list = &raw mut (*full).list;
@@ -311,9 +351,14 @@ unsafe fn arrange(full: *mut Stack, global: *const Stack, server: usize, forced:
                     }
                 }
             }
-            let path = PATH.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| KNOWN_PATH.to_vec());
-            OFFHAND_SLOT.store((0..items(full)).any(|i| follow(item(full, i) as usize, &path) == Some(OFFHAND)), Ordering::Relaxed);
+            if mine {
+                let path = PATH.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| KNOWN_PATH.to_vec());
+                OFFHAND_SLOT.store((0..items(full)).any(|i| follow(item(full, i) as usize, &path) == Some(OFFHAND)), Ordering::Relaxed);
+            }
             status.placed = items(full) > 0 && pack_of(item(full, 0)) == pack_of(item(global, lex));
+        }
+        if !mine {
+            return;
         }
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if *last != status {
@@ -357,5 +402,18 @@ mod tests {
         let at = start.as_ptr() as usize;
         assert_eq!(follow(at, &[40, 8, 16]), Some(id));
         assert!(discover(at, &id).contains(&vec![40, 8, 16]));
+    }
+
+    /// La lista que se usa es la que guarda quien lleva los paquetes; las de paso, no.
+    #[test]
+    fn solo_cuenta_la_lista_de_verdad() {
+        let empty = || Stack { table: 0, list: List { begin: std::ptr::null_mut(), end: std::ptr::null_mut(), capacity: std::ptr::null_mut() } };
+        let (kept, other) = (Box::new(empty()), empty());
+        let mut manager = [0usize; FIELDS + 8];
+        manager[0x58 / 8] = &raw const *kept as usize;
+        unsafe {
+            assert!(holds(manager.as_ptr().cast(), &*kept));
+            assert!(!holds(manager.as_ptr().cast(), &other));
+        }
     }
 }

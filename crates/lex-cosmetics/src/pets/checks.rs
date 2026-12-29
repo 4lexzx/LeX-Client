@@ -134,8 +134,7 @@ fn the_catalog_is_full_and_light() {
             assert!(m.bones[..i].iter().any(|o| o.name == b.parent), "{}: {} cuelga de {}", pet.id, b.name, b.parent);
         }
     }
-    // Las que se están rehaciendo cuentan, pero no se ofrecen.
-    assert!(n + super::super::LATER.len() >= 20, "{n}");
+    assert!(n >= 20, "{n}");
 }
 
 /// Ninguna se queda como una estatua, haga lo que haga.

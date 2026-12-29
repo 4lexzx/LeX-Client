@@ -219,7 +219,7 @@ fn obsidian() -> Model {
     for k in [1.0, -1.0] {
         folding(&mut m, k, "petCuerpo", [2.0 * k, 16.0, -1.6], look, &rock(331), &onyx(333, 0.28), 0.9);
     }
-    // Tres surcos en el suelo, donde ha pasado la zarpa.
+    // Cuatro surcos en el suelo, donde ha pasado la zarpa.
     let at = [-2.7, 0.0, -13.4];
     m.bone("petFuegoSurcos", "lexPet", at).motion.scale = [q(STAR + 1), "1".into(), q(STAR)];
     let c = of(&mut m, "petFuegoSurcos");

@@ -333,7 +333,7 @@ fn bone_bat() -> Model {
         let p = mid(BONEBAT.neck[i]);
         of(&mut m, &format!("petCuello{i}")).block([0.0, p[1] + 0.2, p[2] - 0.3], [1.2, 1.3, 1.0], &bone(57 + i as u32));
     }
-    // Calavera grande, de orejas largas y ojos enormes.
+    // Calavera de orejas largas, con una rendija encendida en el fondo de cada cuenca.
     let c = of(&mut m, "petCabeza");
     c.block([0.0, 11.0, -6.6], [7.0, 5.6, 5.6], &bone(61));
     c.block([0.0, 13.9, -6.4], [5.2, 0.7, 4.2], &bone(63));
@@ -354,12 +354,8 @@ fn bone_bat() -> Model {
         chain(e, &flips(&[[3.6, 13.4, -6.0], [4.4, 16.4, -5.6], [3.9, 19.5, -5.2]], k), [0.8, 0.5], [0.7, 0.5], &bone(75));
         bar(e, flip([2.2, 15.4, -5.9], k), flip([4.1, 15.2, -5.8], k), 0.5, 0.4, 0.0, &bone(77));
     }
-    let eye = brush(|s| {
-        let [u, v] = s.uv();
-        let far = ((u - 0.5) * 2.0).hypot((v - 0.5) * 2.0);
-        if far < 0.42 { lit(0xFFC9A0) } else if far < 1.0 { lit(0xF01A1A) } else { lit(0x7C0A10) }
-    });
-    stare(&mut m, "", [1.95, 11.3, -9.6], [1.7, 1.7, 0.3], [0.0; 3], &eye, &dark);
+    let eye = brush(|s| lit(if (0.3..0.7).contains(&s.uv()[0]) { 0xFF6A4A } else { 0xE01414 }));
+    stare(&mut m, "", [1.95, 11.3, -9.6], [2.2, 0.62, 0.3], [0.0, 0.0, -20.0], &eye, &dark);
     let c = of(&mut m, "petBoca");
     c.block([0.0, 8.0, -8.2], [3.0, 0.7, 3.8], &bone(79));
     teeth(c, [-1.2, 8.3, -9.9], [1.2, 8.3, -9.9], 5, 0.7, 0.34, 1.0, &bony(PEARL, 81));

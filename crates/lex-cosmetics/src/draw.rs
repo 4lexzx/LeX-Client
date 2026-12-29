@@ -185,7 +185,13 @@ pub struct Canvas {
     color: Vec<Rgba>,
     /// Lo cerca que está lo último pintado en cada punto; 0 nada.
     near: Vec<f32>,
+    /// De qué columna a qué columna hay algo en cada fila. Lo demás, que es casi
+    /// toda la imagen, no hay que borrarlo ni mirarlo.
+    spans: Vec<[u32; 2]>,
 }
+
+/// Una fila sin nada.
+const EMPTY: [u32; 2] = [u32::MAX, 0];
 
 /// Un cuadrilátero ya en la imagen.
 struct Placed<'a> {
@@ -207,24 +213,35 @@ struct Band<'a> {
     top: usize,
     color: &'a mut [Rgba],
     near: &'a mut [f32],
+    spans: &'a mut [[u32; 2]],
     out: &'a mut [Rgba],
 }
 
 /// Filas de cada trozo, ya con los puntos de más.
 const ROWS: usize = 48;
+/// Puntos que merecen un hilo más.
+const LANE: f32 = 400_000.0;
 
 impl Canvas {
     /// Dibuja cuadriláteros con sus texturas. `soft` puntos por píxel en cada eje.
     pub fn render(&mut self, quads: &[Quad], textures: &[&Picture], view: View, w: usize, h: usize, soft: usize) -> Picture {
-        (self.w, self.h) = (w * soft, h * soft);
-        let n = self.w * self.h;
-        self.color.resize(n, [0; 4]);
-        self.near.resize(n, 0.0);
+        self.render_with(quads, textures, &[], &Picture::default(), view, w, h, soft)
+    }
+
+    /// Los cuadriláteros y, encima, las partículas con su hoja de dibujos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with(&mut self, quads: &[Quad], textures: &[&Picture], sprites: &[Sprite], sheet: &Picture, view: View, w: usize, h: usize, soft: usize) -> Picture {
+        if (self.w, self.h) != (w * soft, h * soft) {
+            (self.w, self.h) = (w * soft, h * soft);
+            let n = self.w * self.h;
+            (self.color, self.near, self.spans) = (vec![[0; 4]; n], vec![0.0; n], vec![EMPTY; self.h]);
+        }
         let mut out = Picture::new(w, h);
-        if n == 0 {
+        if self.color.is_empty() {
             return out;
         }
-        let eye = View { zoom: view.zoom * soft as f32, ..view }.eye();
+        let view = View { zoom: view.zoom * soft as f32, ..view };
+        let eye = view.eye();
         let middle = [self.w as f32 / 2.0, self.h as f32 / 2.0];
         let placed: Vec<Placed> = quads
             .iter()
@@ -243,51 +260,93 @@ impl Canvas {
                 })
             })
             .collect();
+        let ready = self.ready(sprites, view);
+        // Con poco que pintar, repartirlo cuesta más que hacerlo.
+        let whole = (self.w * self.h) as f32;
+        let work = placed.iter().map(|q| q.area().min(whole)).sum::<f32>() + ready.iter().map(|r| r.area().min(whole)).sum::<f32>();
+        let lanes = 1 + (work / LANE) as usize;
         // Cada trozo, de un hilo: ninguno toca lo de otro.
-        let rows = ROWS.next_multiple_of(soft);
-        let parts = self.color.chunks_mut(rows * self.w).zip(self.near.chunks_mut(rows * self.w)).zip(out.px.chunks_mut(rows / soft * w));
-        let bands: Vec<_> = parts.enumerate().map(|(i, ((color, near), out))| Mutex::new(Band { w: w * soft, top: i * rows, color, near, out })).collect();
-        crate::spread(bands.len(), |i| {
+        let (w, rows) = (self.w, ROWS.next_multiple_of(soft));
+        let parts = self.color.chunks_mut(rows * w).zip(self.near.chunks_mut(rows * w)).zip(self.spans.chunks_mut(rows)).zip(out.px.chunks_mut(rows / soft * (w / soft)));
+        let bands: Vec<_> = parts.enumerate().map(|(i, (((color, near), spans), out))| Mutex::new(Band { w, top: i * rows, color, near, spans, out })).collect();
+        crate::spread_over(lanes, bands.len(), |i| {
             let mut band = bands[i].lock().unwrap_or_else(PoisonError::into_inner);
-            band.color.fill([0; 4]);
-            band.near.fill(0.0);
-            let (top, end) = (band.top as f32, (band.top + band.color.len() / band.w) as f32);
-            for q in placed.iter().filter(|q| q.rows[0] < end + 1.0 && q.rows[1] > top - 1.0) {
+            band.clear();
+            let (top, end) = (band.top as f32, (band.top + band.spans.len()) as f32);
+            let here = |rows: [f32; 2]| rows[0] < end + 1.0 && rows[1] > top - 1.0;
+            for q in placed.iter().filter(|q| here(q.rows)) {
                 for tri in [[0, 1, 2], [0, 2, 3]] {
                     band.triangle(tri.map(|i| q.at[i]), tri.map(|i| q.uv[i]), q);
                 }
             }
-            band.shrink(soft);
+            for r in ready.iter().filter(|r| here(r.rows)) {
+                r.paint(sheet, &mut band);
+            }
+            match soft {
+                1 => band.shrink::<1>(),
+                2 => band.shrink::<2>(),
+                3 => band.shrink::<3>(),
+                4 => band.shrink::<4>(),
+                _ => unreachable!("como mucho, 4 puntos por píxel"),
+            }
         });
         drop(bands);
         out
     }
 }
 
+impl Placed<'_> {
+    /// Cuántos puntos ocupa.
+    fn area(&self) -> f32 {
+        let [a, b, c, d] = self.at;
+        ((c[0] - a[0]) * (d[1] - b[1]) - (c[1] - a[1]) * (d[0] - b[0])).abs() / 2.0
+    }
+}
+
 impl Band<'_> {
-    /// Junta los puntos de más en píxeles.
-    fn shrink(&mut self, soft: usize) {
-        if soft == 1 {
-            self.out.copy_from_slice(self.color);
-            return;
+    /// En esa fila se pinta de una columna a otra.
+    fn mark(&mut self, row: usize, from: usize, to: usize) {
+        let span = &mut self.spans[row];
+        *span = [span[0].min(from as u32), span[1].max(to as u32)];
+    }
+
+    /// Quita lo del dibujo anterior, que es solo donde hubo algo.
+    fn clear(&mut self) {
+        for (y, span) in self.spans.iter_mut().enumerate() {
+            let [from, to] = std::mem::replace(span, EMPTY).map(|x| x as usize);
+            if from < to {
+                self.color[y * self.w + from..y * self.w + to].fill([0; 4]);
+                self.near[y * self.w + from..y * self.w + to].fill(0.0);
+            }
         }
-        let (all, w) = ((soft * soft) as u32, self.w / soft);
-        for (y, line) in self.out.chunks_mut(w).enumerate() {
-            for (x, px) in line.iter_mut().enumerate() {
-                let mut sum = [0u32; 4];
-                for j in 0..soft {
-                    let from = (y * soft + j) * self.w + x * soft;
-                    for c in &self.color[from..from + soft] {
-                        if c[3] > 0 {
-                            for i in 0..3 {
-                                sum[i] += u32::from(c[i]);
-                            }
-                            sum[3] += 1;
-                        }
+    }
+
+    /// Junta los puntos de más en píxeles: `S` por `S` en cada uno. El color de un
+    /// punto ya va multiplicado por lo que tapa.
+    fn shrink<const S: usize>(&mut self) {
+        let (all, w) = ((S * S) as u32, self.w / S);
+        for ((line, spans), color) in self.out.chunks_mut(w).zip(self.spans.chunks(S)).zip(self.color.chunks(S * self.w)) {
+            let [from, to] = spans.iter().fold(EMPTY, |a, s| [a[0].min(s[0]), a[1].max(s[1])]).map(|x| x as usize);
+            if from >= to {
+                continue;
+            }
+            for (x, px) in line.iter_mut().enumerate().take(to.div_ceil(S)).skip(from / S) {
+                // Dos colores en cada número: se suman de dos en dos.
+                let (mut rb, mut ga) = (0u32, 0u32);
+                for row in color.chunks_exact(self.w) {
+                    for c in &row[x * S..x * S + S] {
+                        let c = u32::from_le_bytes(*c);
+                        rb += c & 0x00FF_00FF;
+                        ga += c >> 8 & 0x00FF_00FF;
                     }
                 }
-                if sum[3] > 0 {
-                    *px = [(sum[0] / sum[3]) as u8, (sum[1] / sum[3]) as u8, (sum[2] / sum[3]) as u8, (sum[3] * 255 / all) as u8];
+                let (sum, a) = ([rb & 0xFFFF, ga & 0xFFFF, rb >> 16], ga >> 16);
+                if a == 255 * all {
+                    let [r, g, b] = sum.map(|v| (v / all) as u8);
+                    *px = [r, g, b, 255];
+                } else if a > 0 {
+                    let [r, g, b] = sum.map(|v| (v * 255 / a).min(255) as u8);
+                    *px = [r, g, b, (a / all) as u8];
                 }
             }
         }
@@ -303,7 +362,7 @@ impl Band<'_> {
             let (low, high) = p.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v[i]), h.max(v[i])));
             ((low - 0.5).ceil().max(least as f32) as usize, (high + 0.5).floor().clamp(0.0, most as f32) as usize)
         };
-        let ((x0, x1), (y0, y1)) = (range(0, 0, self.w), range(1, self.top, self.top + self.color.len() / self.w));
+        let ((x0, x1), (y0, y1)) = (range(0, 0, self.w), range(1, self.top, self.top + self.spans.len()));
         // El peso de cada esquina es un plano: valor en el origen y por píxel.
         let weight = |a: usize, b: usize| [(p[a][0] * p[b][1] - p[b][0] * p[a][1]) / area, (p[a][1] - p[b][1]) / area, (p[b][0] - p[a][0]) / area];
         let w = [weight(1, 2), weight(2, 0), weight(0, 1)];
@@ -328,6 +387,10 @@ impl Band<'_> {
                 }
             }
             let (a, b) = (from.ceil().max(0.0) as usize, to.floor().clamp(0.0, self.w as f32) as usize);
+            if a >= b {
+                continue;
+            }
+            self.mark(y - self.top, a, b);
             let row = (y - self.top) * self.w;
             for x in a..b {
                 let px = x as f32 + 0.5;

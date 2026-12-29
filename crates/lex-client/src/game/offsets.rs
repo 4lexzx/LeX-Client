@@ -8,9 +8,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::hook::scan::{self, Image};
+use crate::hook::x86;
 
 /// Sube cuando cambia la forma de buscar, para descartar lo guardado.
-const REVISION: u32 = 8;
+const REVISION: u32 = 9;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offsets {
@@ -42,6 +43,28 @@ pub struct Poses {
     pub last: u32,
     /// Por qué fotograma va el mundo.
     pub frame: u32,
+    pub crowd: Option<Crowd>,
+}
+
+/// La otra manera que tiene el juego de dibujar: a los que no llevan nada
+/// especial encima, todos los de un mismo modelo de una vez.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Crowd {
+    /// Quien los dibuja y, en lo que recibe, dónde empieza la lista.
+    pub draw: u32,
+    pub list: u32,
+    /// En la tabla de una criatura, la función que da lo que se anima.
+    pub body: u32,
+    /// Quien calcula una postura.
+    pub pose: u32,
+    /// La llamada que ejecuta antes su guion y, dentro de lo que se anima,
+    /// dónde está lo que recibe.
+    pub before: u32,
+    pub given: u32,
+    /// En una criatura, la caja que ocupa.
+    pub bounds: u32,
+    /// Cómo se llega a la cámara desde lo que recibe quien dibuja.
+    pub camera: [u32; 2],
 }
 
 /// Dónde pide el juego girar cada objeto del suelo.
@@ -402,7 +425,85 @@ fn find_poses(image: &Image) -> Option<Poses> {
             (menus == world + 8 && menu % 4 == 0 && menu < 0x1000).then_some((menu, far(1).filter(|v| v % 8 == 0 && *v < 0x1000)?, world))
         })
     })?;
-    Some(Poses { draw: f.start, script, body, menu, last, frame })
+    let crowd = find_crowd(image, menu, last, frame);
+    Some(Poses { draw: f.start, script, body, menu, last, frame, crowd })
+}
+
+/// Lo que lee o escribe una instrucción en memoria sin índice: registro de la
+/// dirección, desfase y el otro registro.
+fn memory(ins: &x86::Insn, bytes: &[u8]) -> Option<(u8, u32, u8)> {
+    let m = ins.modrm?;
+    let rex = if ins.start > 0 && bytes[ins.start - 1] & 0xF0 == 0x40 { bytes[ins.start - 1] } else { 0 };
+    let (mode, rm) = (m >> 6, m & 7);
+    if mode == 3 || rm == 4 || (mode == 0 && rm == 5) {
+        return None;
+    }
+    // Tras el código y el modrm; las de dos bytes llevan uno más.
+    let at = ins.start + if ins.map == 0 { 2 } else { 3 };
+    let by = match mode {
+        0 => 0,
+        1 => i32::from(*bytes.get(at)? as i8) as u32,
+        _ => u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?),
+    };
+    Some((rm | (rex & 1) << 3, by, (m >> 3) & 7 | (rex & 4) << 1))
+}
+
+/// Quien dibuja a muchos de una vez es la única función que planea y mira por
+/// qué fotograma va el mundo.
+fn find_crowd(image: &Image, menu: u32, last: u32, frame: u32) -> Option<Crowd> {
+    let long = |i: &x86::Insn, b: &[u8], opcode: u8| i.map == 0 && i.opcode == opcode && i.start > 0 && b[i.start - 1] & 0xF8 == 0x48;
+    let f = image.leas(image.text("variable.gliding_speed_value")?).into_iter().filter_map(|at| image.function(at)).find(|f| f.end - f.start > 0x8000)?;
+    let code = image.instructions(&f);
+    let load = |i: usize| code.get(i).filter(|c| long(&c.1, c.2, 0x8B)).and_then(|c| memory(&c.1, c.2));
+    // La lista: lo primero que lee de lo que recibe (rcx). Va de 24 en 24 bytes:
+    // para contarlos multiplica por el inverso de tres.
+    let list = (0..60).filter_map(load).find(|l| l.0 == 1)?.1;
+    let third = |c: &&(u32, x86::Insn, &[u8])| c.1.map == 0 && c.1.opcode & 0xF8 == 0xB8 && c.2.ends_with(&0xAAAA_AAAA_AAAA_AAABu64.to_le_bytes());
+    code[..60].iter().find(third)?;
+    // cmp dword [r+menú],2: aquí empieza con cada uno, y `r` es lo que se anima.
+    let (at, body) = code.iter().enumerate().find_map(|(i, c)| {
+        let m = (c.1.map == 0 && c.1.opcode == 0x83 && c.2.last() == Some(&2)).then(|| memory(&c.1, c.2))??;
+        (m.1 == menu && m.2 & 7 == 7 && load(i - 1).is_some_and(|l| l.0 == m.0 && l.1 == last)).then_some((i, m.0))
+    })?;
+    // Sale de una función de la tabla de la criatura: mov rax,[rax+x]… mov r,rax
+    let from = (at.saturating_sub(400)..at).rev().find(|&i| {
+        let c = &code[i];
+        let m = c.1.modrm.unwrap_or(0);
+        let rex = c.2[0];
+        m >> 6 == 3 && ((long(&c.1, c.2, 0x89) && (m >> 3) & 7 == 0 && rex & 4 == 0 && m & 7 | (rex & 1) << 3 == body) || (long(&c.1, c.2, 0x8B) && m & 7 == 0 && rex & 1 == 0 && (m >> 3) & 7 | (rex & 4) << 1 == body))
+    })?;
+    let table = (from.saturating_sub(8)..from).rev().filter_map(load).find(|l| l.1 >= 0x100)?.1;
+    // Lo que reciben los guiones: lea r,[rax+x].
+    let given = code[from..at].iter().filter(|c| long(&c.1, c.2, 0x8D)).filter_map(|c| memory(&c.1, c.2)).find(|l| l.0 == 0)?.1;
+    // Lo siguiente es ver si está cerca: mov rdx,[cámara+x]; add rdx,y; call
+    let near = (from..from + 14).find(|&i| code[i].1.is_call_rel())?;
+    let eye = (from..near).find_map(|i| load(i).filter(|l| l.2 == 2))?.1;
+    let more = (from..near).find_map(|i| {
+        let c = &code[i];
+        (long(&c.1, c.2, 0x83) && c.1.modrm == Some(0xC2)).then(|| u32::from(c.2[c.1.len - 1]))
+    })?;
+    // Ahí dentro, la caja de la criatura: mov r,[criatura+x]; movss xmm,[r+0Ch]
+    let close = image.instructions(&image.function(scan::target(code[near].0, &code[near].1, code[near].2)?)?);
+    let bounds = close.windows(2).find_map(|w| {
+        let a = long(&w[0].1, w[0].2, 0x8B).then(|| memory(&w[0].1, w[0].2))??;
+        let b = (w[1].1.map == 1 && w[1].1.opcode == 0x10).then(|| memory(&w[1].1, w[1].2))??;
+        (a.2 == b.0 && b.1 == 0xC && a.1 >= 0x40).then_some(a.1)
+    })?;
+    // El guion de antes es la última llamada de la vuelta: lo que da no se usa.
+    let call = |i: usize| code[i].1.is_call_rel().then(|| scan::target(code[i].0, &code[i].1, code[i].2))?;
+    let runs = (from..at).filter_map(call).collect::<Vec<_>>();
+    let before = (at..at + 200).find(|&i| {
+        let next = &code[i + 1 + usize::from(code[i + 1].1.opcode == 0x90 && code[i + 1].1.map == 0)];
+        call(i).is_some_and(|c| runs.contains(&c)) && next.1.map == 0 && matches!(next.1.opcode, 0xE9 | 0xEB) && scan::target(next.0, &next.1, next.2).is_some_and(|t| t < code[at].0)
+    })?;
+    // Y la postura, la función que se da por su dirección y mira el fotograma.
+    let pose = code.iter().filter(|c| long(&c.1, c.2, 0x8D)).filter_map(|c| scan::rip_target(c.0, &c.1, c.2)).filter(|t| image.in_text(*t)).find(|t| {
+        image.function(*t).is_some_and(|g| {
+            let g = image.instructions(&g);
+            g[0].0 == *t && [frame, frame + 8].iter().all(|w| g.iter().any(|c| scan::rip_target(c.0, &c.1, c.2) == Some(*w))) && g.iter().any(|c| memory(&c.1, c.2).is_some_and(|m| m.1 == last))
+        })
+    })?;
+    Some(Crowd { draw: f.start, list, body: table, pose, before: code[before].0, given, bounds, camera: [eye, more] })
 }
 
 /// `query.get_name` responde con la huella que guarda la entidad:
@@ -439,6 +540,7 @@ mod tests {
         assert!(found.items.is_some(), "no se encontró el giro de los objetos del suelo");
         assert!(found.tags.is_some(), "no se encontró lo que va escrito sobre los jugadores");
         assert!(found.poses.is_some(), "no se encontró la postura de las criaturas");
+        assert!(found.poses.as_ref().is_some_and(|p| p.crowd.is_some()), "no se encontró cómo se dibuja a muchos de una vez");
         assert!(found.complete());
     }
 }

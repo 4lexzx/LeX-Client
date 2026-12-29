@@ -135,6 +135,8 @@ pub struct Beast {
     /// Lo que le sobresalen los pinchos de codos y ancas: al tumbarse descansa
     /// en ellos, no se le clavan en el suelo.
     pub spur: f32,
+    /// Las que reptan: cuánto se curva en S y se le enrosca la cola al parar.
+    pub coil: f32,
 }
 /// De donde parten todas: cada una dice solo lo suyo.
 pub const PLAIN: Beast = Beast {
@@ -164,6 +166,7 @@ pub const PLAIN: Beast = Beast {
     elbow: -1.0,
     prowl: 0.0,
     spur: 0.0,
+    coil: 0.0,
 };
 
 #[derive(Clone, Copy, Debug)]

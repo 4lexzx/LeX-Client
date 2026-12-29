@@ -106,18 +106,29 @@ impl<W, P> Shared<W, P> {
     }
 }
 
-/// Sesenta imágenes por segundo, sin correr más.
-struct Pace(Instant);
+/// Sesenta imágenes por segundo, sin correr más. Si cada una cuesta mucho, menos:
+/// la tercera parte del tiempo se deja para lo demás.
+struct Pace {
+    from: Instant,
+    worked: Duration,
+}
 impl Pace {
+    fn new() -> Pace {
+        Pace { from: Instant::now(), worked: Duration::ZERO }
+    }
     /// Segundos desde la anterior.
     fn step(&mut self) -> f32 {
-        let rest = Duration::from_micros(16_600).saturating_sub(self.0.elapsed());
+        let rest = (self.worked * 3 / 2).max(Duration::from_micros(16_600)).saturating_sub(self.from.elapsed());
         if !rest.is_zero() {
             std::thread::sleep(rest);
         }
-        let dt = self.0.elapsed().as_secs_f32();
-        self.0 = Instant::now();
+        let dt = self.from.elapsed().as_secs_f32();
+        self.from = Instant::now();
         dt.min(0.05)
+    }
+    /// La imagen ya está.
+    fn done(&mut self) {
+        self.worked = self.from.elapsed();
     }
 }
 
@@ -137,7 +148,7 @@ struct Sight {
 fn mirror(shared: &Shared<Sight, (ColorImage, Marks)>) {
     let (mut rack, mut stage) = (Rack::default(), Stage::new(&Skin::default()));
     let (mut on, mut skin): ([Option<usize>; SLOTS], Option<Arc<Skin>>) = ([None; SLOTS], None);
-    let (mut act, mut since, mut pace) = (Act::Still, 0.0, Pace(Instant::now()));
+    let (mut act, mut since, mut pace) = (Act::Still, 0.0, Pace::new());
     let mut first = true;
     while let Some(s) = shared.next() {
         let same = match (&s.dress.skin, &skin) {
@@ -174,6 +185,7 @@ fn mirror(shared: &Shared<Sight, (ColorImage, Marks)>) {
         let view = View { yaw: s.yaw, pitch: s.pitch, center: [x, y + s.up, z], zoom: s.zoom };
         let done = image(&stage.draw(view, s.size[0], s.size[1], 2));
         *lock(&shared.done) = Some((done, stage.marks(view)));
+        pace.done();
     }
 }
 
@@ -218,16 +230,17 @@ type Spot = (Slot, usize);
 /// El de la tarjeta que hay bajo el ratón, moviéndose.
 fn peek(shared: &Shared<(Spot, [usize; 2]), (Spot, ColorImage)>) {
     let mut now: Option<(Spot, Portrait)> = None;
-    let mut pace = Pace(Instant::now());
+    let mut pace = Pace::new();
     while let Some((spot, size)) = shared.next() {
         if now.as_ref().is_none_or(|n| n.0 != spot) {
             now = Portrait::new(spot.0, spot.1, true, size).map(|p| (spot, p));
-            pace = Pace(Instant::now());
+            pace = Pace::new();
         }
         let dt = pace.step();
         let Some((_, p)) = &mut now else { continue };
         p.step(dt);
         *lock(&shared.done) = Some((spot, image(&p.draw())));
+        pace.done();
     }
 }
 

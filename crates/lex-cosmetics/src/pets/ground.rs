@@ -1373,13 +1373,16 @@ pub(super) fn cobra(b: &Beast, m: &Brain) -> Pose {
     // Lo que se inclina cada trozo desde la vertical, hacia delante, y lo que se
     // dobla hacia un lado. Quieta se mece como hipnotizando; al correr se agacha.
     let (tall, low) = ([66.0, 15.0, -15.0, -10.0, 31.0], [80.0, 50.0, 20.0, 10.0, 42.0]);
+    // La fina se curva más: una S de verdad, también de frente.
+    let tall: [f32; RAISED] = std::array::from_fn(|i| tall[i] + ([80.0, 32.0, -32.0, -28.0, 34.0][i] - tall[i]) * b.coil);
+    let bow: [f32; RAISED] = [6.0, 9.0, -8.0, -12.0, 3.0].map(|v| v * b.coil * calm);
     let mut up: [f32; RAISED] = std::array::from_fn(|i| {
         let k = i as f32;
         tall[i] + (low[i] - tall[i]) * stoop + (c * 1.13 - k * 0.7).sin() * (1.5 + k * 1.3) - m.lean[0].x * 0.5 * k
     });
     let mut side: [f32; RAISED] = std::array::from_fn(|i| {
         let k = i as f32;
-        (c * 0.87 - k * 0.62).sin() * (3.0 + k * 1.6) * calm + (wave - k * 0.75).sin() * 11.0 * go - lead * 0.16
+        (c * 0.87 - k * 0.62).sin() * (3.0 + k * 1.6) * calm + (wave - k * 0.75).sin() * 11.0 * go - lead * 0.16 + bow[i]
     });
     let mut head = [gaze[1] * 0.8 + (c * 1.13 - 3.4).sin() * 3.0, gaze[0] * 0.75 + lead * 0.7, (c * 0.6).sin() * 5.0 * calm];
     // La lengua sale a tirones cada pocos segundos.
@@ -1388,7 +1391,7 @@ pub(super) fn cobra(b: &Beast, m: &Brain) -> Pose {
     let mut jaw = 1.0 + taste * 11.0;
     let mut hood = 0.42 + (c * 1.13).sin() * 0.1 - stoop * 0.35;
     let mut ring = false;
-    let mut tail = Sway { beat: wave, late: 0.95, wave: b.wag * (17.0 + 8.0 * go + (c * 0.4).sin() * 5.0), ripple: 1.5, ..Default::default() };
+    let mut tail = Sway { beat: wave, late: 0.95, wave: b.wag * (17.0 + 8.0 * go + (c * 0.4).sin() * 5.0), ripple: 1.5, curl: 40.0 * b.coil * calm, ..Default::default() };
     out[BODY_Y] = -m.thud * 1.0;
     out[BODY_W] = gaze[0] * 0.14 * calm;
     match m.act {
@@ -1409,6 +1412,8 @@ pub(super) fn cobra(b: &Beast, m: &Brain) -> Pose {
             tail = Sway { wave: 26.0 + 8.0 * on, beat: t * 4.6 + wave, late: 0.8, ripple: 2.0, ..tail };
             out[STAR] = 8.4 * ease(0.1, 1.1, t);
             out[STAR + 1] = on;
+            // Los aros se apagan antes de acabar: al volver a su postura no bajan otra vez.
+            out[STAR + 2] = during(t, 0.0, 1.5, 0.08);
         }
         _ if m.air || m.on_the_move() => {
             // A la carrera también abre la capucha y bufa.
@@ -1525,6 +1530,13 @@ pub(super) fn cobra(b: &Beast, m: &Brain) -> Pose {
             out[BODY_W] = 178.0;
             let look = if m.act == Act::Sleep { 0.0 } else { gaze[0] * 0.5 };
             head = [32.0 - deep * 3.0, 4.0, 12.0 - look];
+            if b.coil > 0.5 {
+                // La fina cabe entera sobre su rosca, con la cabeza apoyada en el borde.
+                up = [25.9 - deep * 1.6, 91.6, 96.6, 88.4, 86.7];
+                side = [-45.0, 57.1, 73.7, 49.9, 89.5];
+                out[BODY_W] = -65.2;
+                head = [0.3 - deep * 2.0, 1.2, 46.7 - look];
+            }
             hood = 0.0;
             if m.act == Act::Sleep {
                 (tongue, jaw) = (0.0, 0.0);
@@ -1554,6 +1566,12 @@ pub(super) fn cobra(b: &Beast, m: &Brain) -> Pose {
         for i in 0..LINKS {
             out[TAIL + i * 2] = 0.0;
             out[TAIL + i * 2 + 1] = [0.0, 95.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0][i] + (c * 0.9 - i as f32 * 0.8).sin() * 3.0;
+        }
+    } else if b.coil > 0.0 {
+        // Al parar, la punta de la cola se enrosca; al andar se estira.
+        let hold = b.coil * (1.0 - go * 0.9) * (1.0 - away);
+        for i in 0..LINKS {
+            out[TAIL + i * 2 + 1] += [0.0, 6.0, 12.0, 22.0, 34.0, 46.0, 54.0, 58.0][i] * hold;
         }
     }
     out
