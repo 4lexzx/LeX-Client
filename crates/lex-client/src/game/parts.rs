@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-use super::memory::read;
+use super::memory::{read, read_into};
 
 /// FNV-1a, que es la que usa el juego.
 const fn print_of(name: &str) -> u32 {
@@ -102,12 +102,20 @@ impl Kind {
     pub fn of(&self, who: Who) -> Option<usize> {
         self.look(who).flatten()
     }
+
+    /// Todas las criaturas que lo tienen.
+    fn all(&self, owner: usize) -> Option<Vec<Who>> {
+        let [first, end] = read::<[usize; 2]>(self.table(owner)? + 0x20)?;
+        let mut raw = vec![0u8; (end.checked_sub(first)? / 4).min(4096) * 4];
+        read_into(first, &mut raw).then(|| raw.chunks_exact(4).map(|c| Who { owner, id: u32::from_le_bytes([c[0], c[1], c[2], c[3]]) }).collect())
+    }
 }
 
 static HURT: Kind = Kind::new("MobHurtTimeComponent", 4);
 static PLACE: Kind = Kind::new("StateVectorComponent", 36);
 static MODE: Kind = Kind::new("ActorGameTypeComponent", 4);
 static TURN: Kind = Kind::new("ActorRotationComponent", 16);
+static BODY: Kind = Kind::new("ActorOwnerComponent", 8);
 
 /// En supervivencia, que es como se juegan las partidas.
 pub const PLAYING: i32 = 0;
@@ -137,6 +145,13 @@ pub fn look(who: Who) -> Option<Look> {
         mode: MODE.of(who).and_then(read::<i32>).filter(|m| (0..=9).contains(m)),
         eyes: PLACE.of(who).and_then(read::<[f32; 3]>).filter(|p| p.iter().all(|v| v.abs() < 4e7)),
     })
+}
+
+/// Todos los jugadores de tu mundo, se dibujen o no. El modo de juego solo lo
+/// tienen ellos.
+pub fn players(me: Who) -> Option<Vec<(usize, Who)>> {
+    let body = |who: Who| BODY.of(who).and_then(read::<usize>).filter(|actor| Who::of(*actor) == Some(who));
+    Some(MODE.all(me.owner)?.into_iter().filter_map(|who| Some((body(who)?, who))).collect())
 }
 
 /// Hacia dónde mira: cuánto hacia abajo y hacia qué lado, en grados, ahora y en el
@@ -183,8 +198,10 @@ pub mod tests {
             sparse[2] = sparse[2] & 0xFFFF_FFFF | (3 << 18 | 130) << 32;
             let sparse = keep(sparse);
             let sparses = keep(vec![0, sparse]);
+            // Las que lo tienen, una detrás de otra: antes había otra.
+            let packed = keep(vec![5 | (Self::ME as usize) << 32]);
             let mut table = vec![0usize; 12];
-            (table[1], table[2], table[10]) = (sparses, sparses + 16, pages);
+            (table[1], table[2], table[4], table[5], table[10]) = (sparses, sparses + 16, packed, packed + 8, pages);
             let table = keep(table);
             // En el mismo hueco hay otra clase delante.
             let mut holes = vec![usize::MAX; 4];
@@ -212,6 +229,8 @@ pub mod tests {
         let fake = Fake::new(&kind, &[9]);
         let me = Who::of(fake.actor()).unwrap();
         assert_eq!(kind.of(me).and_then(read::<i32>), Some(9));
+        assert_eq!(kind.all(me.owner), Some(vec![fake.other(5), me]));
+        assert_eq!(kind.all(0), None);
         // Se ha mirado y no está: no lo tiene, o su número ya es de otra.
         for id in [3 << 18 | 7, 4 << 18 | 2053, 3 << 18 | 90_000] {
             assert_eq!(kind.look(fake.other(id)), Some(None));

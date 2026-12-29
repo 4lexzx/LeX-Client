@@ -130,8 +130,32 @@ impl Me {
 struct Somebody {
     /// Ha muerto o se ha ido.
     out: bool,
-    /// Desde cuándo se le ve en pie.
+    /// Desde cuándo se le ve en pie, o solo mirando la partida.
     up: Option<f64>,
+    watches: Option<f64>,
+    /// Dónde estaba y cuándo, la última vez que estaba en el mundo.
+    there: Option<([f32; 3], f64)>,
+}
+
+/// Un jugador que está en tu mundo, lo estés viendo o no.
+#[derive(Clone, Debug)]
+pub struct Present {
+    pub name: String,
+    mode: Option<i32>,
+    pos: [f32; 3],
+}
+
+/// Los demás jugadores de tu mundo; `None` si no hay manera de saberlo.
+pub fn present(me: usize) -> Option<Vec<Present>> {
+    let all = parts::players(Who::of(me)?)?;
+    // Si ni siquiera sales tú, es que no se está leyendo bien.
+    all.iter().any(|(actor, _)| *actor == me).then_some(())?;
+    let known = |(actor, who): (usize, Who)| {
+        let (look, name) = (parts::look(who)?, super::players::called(actor)?);
+        let [x, y, z] = look.eyes?;
+        Some(Present { name, mode: look.mode, pos: [x, y - EYES, z] })
+    };
+    Some(all.into_iter().filter(|(actor, _)| *actor != me).filter_map(known).collect())
 }
 
 /// Cosas que acaban de pasar, para sonidos y avisos.
@@ -357,9 +381,18 @@ impl World {
 
     /// Una vez por segundo: a quién se ve ahora. Hay servidores que mandan la
     /// lista de todos sus jugadores y no la cambian de una partida a otra; ahí
-    /// solo cuenta la gente que tienes alrededor después de viajar.
-    pub fn around(&mut self, now: f64) {
-        let near: Vec<(String, bool)> = self.players.iter().filter(|p| now - p.seen < 0.5).filter_map(|p| Some((p.name.clone()?, p.alive && !p.invisible && p.health > 0.0))).collect();
+    /// solo cuenta la gente que tienes alrededor después de viajar. `present` son
+    /// todos los del mundo, si el juego deja mirarlo: también los que no ves.
+    pub fn around(&mut self, now: f64, present: Option<&[Present]>) {
+        let mut watching = HashSet::new();
+        let mut near: Vec<(String, bool)> = self.players.iter().filter(|p| now - p.seen < 0.5).filter_map(|p| Some((p.name.clone()?, p.alive && !p.invisible && p.health > 0.0))).collect();
+        if let Some(all) = present {
+            // Donde unos juegan y otros no, los que no juegan son los que han caído.
+            let playing = all.iter().map(|p| p.mode).chain([self.me.as_ref().and_then(|m| m.mode)]).any(|m| m == Some(PLAYING));
+            watching.extend(all.iter().filter(|p| p.mode.is_some_and(|m| matches!(m, 3 | 6) || (playing && m == 2))).map(|p| p.name.as_str()));
+            let drawn: HashMap<String, bool> = near.drain(..).collect();
+            near.extend(all.iter().map(|p| (p.name.clone(), !watching.contains(p.name.as_str()) && drawn.get(&p.name).is_none_or(|up| *up))));
+        }
         if let Some(at) = self.moved
             && now - at > 2.0
             && !near.is_empty()
@@ -378,10 +411,35 @@ impl World {
         // Recién llegado aún no se sabe si es otra partida.
         if self.moved.is_none() {
             for (name, up) in near {
+                let watches = watching.contains(name.as_str());
                 let p = self.people.entry(name).or_default();
                 p.up = up.then(|| p.up.unwrap_or(now));
+                // Al empezar la partida no pasan todos a jugar a la vez.
+                p.watches = watches.then(|| p.watches.unwrap_or(now));
+                p.out |= p.watches.is_some_and(|t| now - t > 1.5);
                 // Quien vuelve a estar en pie un rato sigue en la partida.
                 p.out &= !p.up.is_some_and(|t| now - t > 2.5);
+            }
+            if let Some(all) = present {
+                self.missed(now, all);
+            }
+        }
+    }
+
+    /// Quién ya no está en el mundo, aunque nadie lo haya visto caer: muchos
+    /// servidores quitan de en medio al que muere. También se deja de saber de quien
+    /// se aleja demasiado, pero entonces nadie más está tan lejos.
+    fn missed(&mut self, now: f64, all: &[Present]) {
+        let Some(here) = self.me.as_ref().map(|m| m.pos) else { return };
+        let far = |at: [f32; 3]| f32::hypot(at[0] - here[0], at[2] - here[2]);
+        let reach = all.iter().map(|p| far(p.pos) * 0.85).fold(40.0, f32::max);
+        let still = self.still(now);
+        for (name, p) in &mut self.people {
+            if let Some(q) = all.iter().find(|q| q.name == *name) {
+                p.there = Some((q.pos, now));
+            } else if let Some((at, _)) = p.there.take_if(|(_, t)| now - *t > 0.5) {
+                p.out |= still && far(at) < reach;
+                p.up = None;
             }
         }
     }
@@ -401,7 +459,7 @@ impl World {
     /// menos de `credit` segundos, la baja es tuya.
     fn falls(&mut self, now: f64, i: usize, pos: [f32; 3], credit: f64) {
         if let Some(name) = &self.players[i].name {
-            self.people.insert(name.clone(), Somebody { out: true, up: None });
+            self.people.insert(name.clone(), Somebody { out: true, ..Somebody::default() });
         }
         let p = &self.players[i];
         if now - p.mine < credit || now - p.attacked < SURE {
@@ -557,7 +615,9 @@ impl World {
     /// juego sabe cuál de las dos cosas es.
     pub fn unseen(&mut self, now: f64, look: impl Fn(Who) -> Option<Look>) {
         let mut out = Vec::new();
-        for (i, p) in self.players.iter_mut().enumerate().filter(|(_, p)| now - p.seen > 0.05 && now - p.looked > 0.05 && p.gone.is_none()) {
+        // A quien acabas de pegar, siempre; a los demás basta con mirarlos a ratos.
+        let wait = |p: &Player| if now - p.mine < CREDIT || now - p.seen < 1.0 { 0.05 } else { 0.25 };
+        for (i, p) in self.players.iter_mut().enumerate().filter(|(_, p)| now - p.seen > 0.05 && now - p.looked > wait(p) && p.gone.is_none()) {
             let Some(l) = p.who.and_then(&look) else { continue };
             p.looked = now;
             if !l.here {
@@ -959,7 +1019,7 @@ impl World {
         for (i, pos, credit) in fallen {
             self.falls(now, i, pos, credit);
         }
-        self.players.retain(|p| now - p.seen < 10.0 && p.gone.is_none_or(|t| now - t <= LATE) && p.missing.is_none_or(|t| now - t < 0.3));
+        self.players.retain(|p| (now - p.seen < 10.0 || now - p.looked < 1.0) && p.gone.is_none_or(|t| now - t <= LATE) && p.missing.is_none_or(|t| now - t < 0.3));
     }
 
     /// Parte de tus clics que han acertado en esta pelea.
@@ -1051,6 +1111,13 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
             })
         }
         channel::EQUIPPED => {
+            #[cfg(feature = "dev")]
+            crate::dev::doll(actor);
+            // Un muñeco que es de otro, como el de quién te ha eliminado, va sin nada
+            // tuyo. Los del menú no son de nadie: llevan lo que tienes puesto.
+            if actor != 0 && with(|w| w.me.as_ref().is_some_and(|m| crate::now() - m.seen < 60.0 && m.actor != actor)) {
+                return 1.0;
+            }
             let on = EQUIPPED.get(index(0)).map_or(0, |v| v.load(Ordering::Relaxed));
             // Con otra lista los números no serían los mismos cosméticos.
             if !super::molang::same_list() {
@@ -1570,7 +1637,7 @@ mod tests {
                 for (p, name) in s.w.players.iter_mut().map(|p| (p.actor, p)).map(|(a, p)| (p, ["Ana", "Beto", "Caro"][a - 2])) {
                     p.name = Some(name.into());
                 }
-                s.w.around(s.t);
+                s.w.around(s.t, None);
             }
         };
         seconds(&mut s, 5, &all);
@@ -1594,6 +1661,41 @@ mod tests {
     }
 
     #[test]
+    fn the_dead_leave_the_list_even_if_nobody_saw_it() {
+        let mut s = Stage::new();
+        let one = |name: &str, x: f32, mode: i32| Present { name: name.into(), mode: Some(mode), pos: [x, 64.0, 0.0] };
+        let seconds = |s: &mut Stage, n: usize, all: &[Present]| {
+            for _ in 0..n {
+                s.frames(60, &me(), &[]);
+                s.w.around(s.t, Some(all));
+            }
+        };
+        // Están todos detrás de ti: no se dibuja a ninguno.
+        let (ana, beto, caro) = (one("Ana", 60.0, PLAYING), one("Beto", 9.0, PLAYING), one("Caro", 48.0, PLAYING));
+        seconds(&mut s, 5, &[ana.clone(), beto.clone(), caro.clone()]);
+        assert_eq!(shown(&s, 4), ["Yo", "Ana", "Beto", "Caro"]);
+        // A Beto lo quitan de en medio; Caro pasa a espectador.
+        seconds(&mut s, 1, &[ana.clone(), one("Caro", 48.0, 2)]);
+        assert_eq!(shown(&s, 4), ["Yo", "Ana", "Caro"]);
+        seconds(&mut s, 2, &[ana.clone(), one("Caro", 48.0, 2)]);
+        assert_eq!(shown(&s, 4), ["Yo", "Ana"]);
+        // Reaparecen: vuelven a la lista al rato, no en el momento.
+        seconds(&mut s, 2, &[ana.clone(), beto.clone(), caro.clone()]);
+        assert_eq!(shown(&s, 4), ["Yo", "Ana"]);
+        seconds(&mut s, 3, &[ana.clone(), beto.clone(), caro.clone()]);
+        assert_eq!(shown(&s, 4), ["Yo", "Ana", "Beto", "Caro"]);
+        // Ana era la que más lejos estaba: puede que solo se haya alejado más.
+        seconds(&mut s, 2, &[beto.clone(), caro.clone()]);
+        assert_eq!(shown(&s, 4), ["Yo", "Ana", "Beto", "Caro"]);
+        // Tú viajas: no es que hayan caído todos.
+        for _ in 0..3 {
+            s.frames(60, &Peer { pos: [0.0, 300.0, 900.0], ..me() }, &[]);
+            s.w.around(s.t, Some(&[]));
+        }
+        assert_eq!(shown(&s, 4), ["Yo", "Ana", "Beto", "Caro"]);
+    }
+
+    #[test]
     fn a_new_match_is_noticed_even_if_the_server_lists_everyone() {
         let mut s = Stage::new();
         let everyone = || (0..200).map(|i| format!("j{i}")).collect::<HashSet<_>>();
@@ -1605,7 +1707,7 @@ mod tests {
                     p.name = Some(format!("j{}", p.actor));
                 }
                 s.w.listed(everyone());
-                s.w.around(s.t);
+                s.w.around(s.t, None);
             }
         };
         play(&mut s, &me(), 0);

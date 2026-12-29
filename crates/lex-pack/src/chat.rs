@@ -11,6 +11,15 @@ const LINES: i32 = 8;
 const STAY: f32 = 7.0;
 const BACK: f32 = 0.08;
 const TALL: i32 = 140;
+/// Hay servidores que mandan por el chat datos para sus propios paneles (CubeCraft,
+/// la tarjeta del final de la partida). Se reconocen por estos trozos, y no se leen.
+const INNER: [&str; 2] = ["cc_card", "textures/ui/"];
+
+/// Lo ha escrito alguien, no es de esos. `text` es la propiedad donde está.
+fn readable(text: &str) -> String {
+    let parts: Vec<String> = INNER.iter().map(|i| format!("(({text} - '{i}') = {text})")).collect();
+    format!("({})", parts.join(" and "))
+}
 
 pub fn files(vanilla: &Vanilla) -> Vec<(String, Json)> {
     let mut out = vec![("ui/hud_screen.json".to_string(), hud())];
@@ -34,7 +43,12 @@ fn hud() -> Json {
         "anim_chat_bg_alpha": { "from": BACK },
         "chat_grid_item": { "size": ["100%", "100%c"], "controls": [{ "chat_background": {
             "type": "image", "texture": "textures/ui/Black", "alpha": BACK, "size": ["100%", "100%c"], "anims": ["@hud.anim_chat_bg_wait"],
-            "controls": [{ "chat_text@chat_label": { "anchor_from": "top_left", "anchor_to": "top_left", "offset": [4, 0], "size": ["100% - 8px", "default"] } }]
+            // Se esconde el texto, no la línea: ahí es donde se sabe qué pone, y
+            // sin él la línea se queda sin alto.
+            "controls": [{ "chat_text@chat_label": { "anchor_from": "top_left", "anchor_to": "top_left", "offset": [4, 0], "size": ["100% - 8px", "default"], "bindings": [
+                { "binding_name": "#chat_text", "binding_name_override": "#text", "binding_type": "collection", "binding_collection_name": "chat_text_grid", "binding_condition": "once" },
+                { "binding_type": "view", "source_property_name": readable("#text"), "target_property_name": "#visible" }
+            ] } }]
         } }] },
         "chat_panel": {
             "anchor_from": "bottom_left", "anchor_to": "bottom_left", "offset": [0, -42], "size": [WIDE, "100%c"], "max_size": [WIDE, "100%"],
@@ -77,7 +91,8 @@ fn chat(keys: Option<Vec<Json>>) -> Json {
             "controls": [{ "text": {
                 "type": "label", "color": "$chat_text_color", "shadow": true, "enable_profanity_filter": true, "localize": false, "offset": [4, 0],
                 "anchor_from": "top_left", "anchor_to": "top_left", "size": ["100% - 8px", "default"], "text": "#text", "text_tts": "#text_tts",
-                "font_type": "$chat_font_type", "font_scale_factor": "$chat_font_scale_factor", "line_padding": "$chat_line_spacing"
+                "font_type": "$chat_font_type", "font_scale_factor": "$chat_font_scale_factor", "line_padding": "$chat_line_spacing",
+                "bindings": [{ "binding_type": "view", "source_property_name": readable("#text"), "target_property_name": "#visible" }]
             } }]
         } }] },
         // Al subir por el historial el cuadro se oscurece: así no se mezcla con

@@ -38,7 +38,8 @@ pub struct Online {
 impl Online {
     /// Alguien de quien solo se sabe el nombre.
     pub fn named(name: String, me: bool) -> Online {
-        Online { id: name.clone(), print: print_of(&name), me, lex: me, face: None, name }
+        let face = if me { own_skin().map(|s| face_of(&s.picture)) } else { None };
+        Online { id: name.clone(), print: print_of(&name), me, lex: me, face, name }
     }
 }
 
@@ -224,6 +225,16 @@ fn face_in(png: &[u8]) -> Option<Face> {
     Some(out)
 }
 
+/// La cara de una skin ya leída.
+fn face_of(p: &Picture) -> Face {
+    let k = (p.w / 64).max(1);
+    std::array::from_fn(|i| {
+        let at = |x: usize| p.at((x + i % 8) * k + k / 2, (8 + i / 8) * k + k / 2);
+        let [r, g, b, _] = Some(at(40)).filter(|c| c[3] > 127).unwrap_or_else(|| at(8));
+        [r, g, b, 255]
+    })
+}
+
 fn face((data, w): (usize, u32)) -> Option<Face> {
     let k = w / 64;
     let row = |u: u32, v: u32| -> Option<Vec<u8>> {
@@ -247,8 +258,9 @@ fn digest(id: &str) -> u64 {
     "lex-client:".bytes().chain(id.bytes()).fold(1_469_598_103_934_665_603, |h, b| (h ^ u64::from(b)).wrapping_mul(1_099_511_628_211))
 }
 
-/// Mapas dueños de una lista de jugadores, y los nombres de tu cuenta.
-fn locate() -> (Vec<usize>, HashSet<String>) {
+/// Mapas dueños de una lista de jugadores, y los nombres de tu cuenta. Recorrer
+/// toda la memoria lleva cerca de un minuto: se deja en cuanto ya no hace falta.
+fn locate(needed: impl Fn() -> bool) -> (Vec<usize>, HashSet<String>) {
     let (mut nodes, mut names) = (Vec::new(), HashSet::new());
     let pause = || std::thread::sleep(Duration::from_millis(1));
     each_chunk(|base, q| {
@@ -263,7 +275,7 @@ fn locate() -> (Vec<usize>, HashSet<String>) {
                 names.insert(name);
             }
         }
-        crate::active()
+        crate::active() && needed()
     });
     // Cada lista es un anillo: sus miembros y cuántos son.
     let mut members: HashMap<usize, u64> = HashMap::new();
@@ -298,7 +310,7 @@ fn locate() -> (Vec<usize>, HashSet<String>) {
                     maps.push(base + (i + 1) * 8);
                 }
             }
-            crate::active()
+            crate::active() && needed()
         });
     }
     (maps, names)
@@ -448,7 +460,7 @@ fn shared_socket() -> std::io::Result<UdpSocket> {
 /// Quién apunta a cada mapa, y desde qué objeto de tu jugador se llega a él.
 #[cfg(feature = "dev")]
 pub fn around_the_map(actor: usize) -> String {
-    let (maps, _) = locate();
+    let (maps, _) = locate(|| true);
     let pointer = |v: &u64| v % 8 == 0 && (0x1_0000..0x7FFF_FFFF_0000).contains(v);
     let mut out = String::new();
     for map in maps {
@@ -525,17 +537,31 @@ struct Finder {
     wait: f64,
 }
 
+/// Quién eres ahora mismo en la partida, o 0 si aún no se sabe.
+fn you() -> usize {
+    NAME_AT.lock().unwrap_or_else(|e| e.into_inner()).0
+}
+
+/// En esta lista estás tú.
+fn right(actor: usize, nodes: &[Node]) -> bool {
+    print_at(actor).is_none_or(|m| nodes.iter().any(|n| print_of(&n.name) == m))
+}
+
+/// La lista a la que se llega desde tu jugador.
+fn reached(actor: usize, learnt: &[Vec<usize>]) -> Option<Vec<Node>> {
+    let all = KNOWN.iter().copied().chain(learnt.iter().map(Vec::as_slice));
+    (actor != 0).then(|| all.filter_map(|p| walk(follow(actor, p)?)).find(|n| right(actor, n)))?
+}
+
+/// Lo que se espera a los caminos directos antes de buscar por toda la memoria.
+const PATIENCE: f64 = 6.0;
+
 impl Finder {
     /// La lista de ahora mismo, o vacía si no se sabe dónde está.
     fn look(&mut self, now: f64) -> Vec<Node> {
-        let actor = NAME_AT.lock().unwrap_or_else(|e| e.into_inner()).0;
-        let mine = print_at(actor);
-        let right = |nodes: &Vec<Node>| mine.is_none_or(|m| nodes.iter().any(|n| print_of(&n.name) == m));
-        if actor != 0 {
-            let all = KNOWN.iter().copied().chain(self.known.paths.iter().map(Vec::as_slice));
-            if let Some(nodes) = all.filter_map(|p| walk(follow(actor, p)?)).find(right) {
-                return nodes;
-            }
+        let actor = you();
+        if let Some(nodes) = reached(actor, &self.known.paths) {
+            return nodes;
         }
         let nodes = longest(self.maps.iter().copied());
         if !nodes.is_empty() {
@@ -544,12 +570,17 @@ impl Finder {
         if now < self.next {
             return Vec::new();
         }
-        let (maps, names) = crate::log::guard("lista de jugadores", locate).unwrap_or_default();
+        let paths = &self.known.paths;
+        let (maps, names) = crate::log::guard("lista de jugadores", || locate(|| reached(you(), paths).is_none())).unwrap_or_default();
         self.names.extend(names);
         self.next = crate::now() + self.wait;
         self.wait = f64::min(self.wait * 2.0, 60.0);
+        let actor = you();
+        if let Some(nodes) = reached(actor, &self.known.paths) {
+            return nodes;
+        }
         if actor != 0 {
-            for map in maps.iter().filter(|m| walk(**m).as_ref().is_some_and(right)) {
+            for map in maps.iter().filter(|m| walk(**m).is_some_and(|n| right(actor, &n))) {
                 let new = trace(actor, *map);
                 info!("lista de jugadores: {} caminos {:x?}", new.len(), &new[..new.len().min(6)]);
                 self.known.paths.extend(new);
@@ -568,7 +599,7 @@ impl Finder {
     }
 
     fn people(&mut self, nodes: Vec<Node>, lan: &Lan) -> Vec<Online> {
-        let own_print = print_at(NAME_AT.lock().unwrap_or_else(|e| e.into_inner()).0);
+        let own_print = print_at(you());
         let (mut fresh, mut seen) = (Vec::with_capacity(nodes.len()), BTreeSet::new());
         for n in nodes {
             let name = clean(&n.name);
@@ -633,6 +664,10 @@ pub fn start(dir: &Path, stamp: u64) {
         if let Some(p) = std::fs::read(&skin_file).ok().and_then(|b| body::decode(&b)).or_else(|| steve.and_then(|b| body::decode(&b))) {
             set_own_skin(p);
         }
+        // Cómo te llamabas la última vez, hasta que se lea la lista.
+        if let Some(name) = std::fs::read(skin_file.with_file_name("jugador.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()?["nombre"].as_str().map(clean)) {
+            *OWN.lock().unwrap_or_else(|e| e.into_inner()) = name;
+        }
         let mut f = Finder { file, known, maps: Vec::new(), names: HashSet::new(), own_id: String::new(), faces: HashMap::new(), skin: (0, (0, 0)), skin_file, next: 0.0, wait: 3.0 };
         let (mut lan, mut due) = (Lan::default(), 0.0);
         while crate::active() {
@@ -642,7 +677,7 @@ pub fn start(dir: &Path, stamp: u64) {
             let idle = now - wanted as f64 / 1000.0;
             if wanted == 0 || idle > 12.0 {
                 // Fuera del mundo: la próxima partida tendrá otra lista.
-                (f.next, f.wait) = (now, 3.0);
+                (f.next, f.wait) = (now + PATIENCE, 3.0);
                 f.maps.clear();
                 LIST.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 continue;
@@ -676,6 +711,18 @@ mod tests {
     fn the_digest_does_not_contain_the_name() {
         assert_ne!(digest("Steve"), digest("Alex"));
         assert_eq!(digest("Steve"), digest("Steve"));
+    }
+
+    #[test]
+    fn your_face_is_cut_from_your_skin() {
+        let mut p = Picture::new(128, 128);
+        for (i, c) in p.px.iter_mut().enumerate() {
+            let (x, y) = (i % 128 / 2, i / 128 / 2);
+            // La cara, y encima solo media visera.
+            *c = if (40..44).contains(&x) && (8..16).contains(&y) { [9, 9, 9, 255] } else if x < 32 { [x as u8, y as u8, 0, 255] } else { [0; 4] };
+        }
+        let face = face_of(&p);
+        assert_eq!((face[0], face[3], face[4], face[63]), ([9, 9, 9, 255], [9, 9, 9, 255], [12, 8, 0, 255], [15, 15, 0, 255]));
     }
 
     #[test]

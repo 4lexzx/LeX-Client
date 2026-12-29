@@ -691,6 +691,7 @@ impl App {
         }
         if inside {
             let others = players::list().into_iter().filter(|o| !o.me).map(|o| o.name).collect();
+            let present = world::with(|w| w.me.as_ref().map(|m| m.actor)).and_then(world::present);
             let best = world::with(|w| {
                 if let Some(me) = w.me.as_ref().map(|m| m.actor) {
                     players::learn(me);
@@ -700,7 +701,7 @@ impl App {
                     }
                 }
                 w.listed(others);
-                w.around(now);
+                w.around(now, present.as_deref());
                 w.combat.best
             });
             if best > self.record {

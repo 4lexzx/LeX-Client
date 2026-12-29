@@ -47,6 +47,12 @@ impl Film {
 }
 static FILM: Mutex<Option<Film>> = Mutex::new(None);
 
+/// Quién ha preguntado qué lleva puesto, y cuántas veces.
+static DOLLS: Mutex<std::collections::BTreeMap<usize, u32>> = Mutex::new(std::collections::BTreeMap::new());
+pub fn doll(actor: usize) {
+    *DOLLS.lock().unwrap_or_else(|e| e.into_inner()).entry(actor).or_default() += 1;
+}
+
 static TRACE: Mutex<(usize, Vec<[f64; 9]>)> = Mutex::new((0, Vec::new()));
 /// Lo último que ha mandado el paquete de cada uno de los demás.
 pub static RAW: Mutex<std::collections::BTreeMap<usize, Vec<f32>>> = Mutex::new(std::collections::BTreeMap::new());
@@ -406,6 +412,16 @@ fn run(line: &str, dir: &Path) -> String {
             let all = crate::game::world::with(|w| w.players.iter().map(|p| (p.actor, p.pos, p.name.clone(), p.seen)).collect::<Vec<_>>());
             let (now, sees) = (crate::now(), crate::game::world::with(|w| w.sees_all));
             return format!("ve a todos: {sees}\n") + &all.iter().map(|(a, pos, n, seen)| format!("{a:x} {pos:.1?} {n:?} ahora {:?} hace {:.2}\n", crate::game::players::called(*a), now - seen)).collect::<String>();
+        }
+        "presentes" => {
+            let me = crate::game::world::with(|w| w.me.as_ref().map_or(0, |m| m.actor));
+            let all = crate::game::world::present(me);
+            return format!("{}: {all:?}", all.as_ref().map_or(0, Vec::len));
+        }
+        "muñecos" => {
+            let me = crate::game::world::with(|w| w.me.as_ref().map_or(0, |m| m.actor));
+            let mut all = DOLLS.lock().unwrap_or_else(|e| e.into_inner());
+            return std::mem::take(&mut *all).into_iter().map(|(a, n)| format!("{a:x}{} {:?}: {n}\n", if a == me { " (tú)" } else { "" }, crate::game::players::called(a))).collect();
         }
         "crudo" => return format!("{:?}", crate::game::molang::LAST.lock()),
         "red" => return crate::net::describe(),
