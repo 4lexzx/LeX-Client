@@ -1,0 +1,444 @@
+//! Direcciones del juego que usa el cliente. Se buscan por la forma del código
+//! y se guardan en disco: solo se repite la búsqueda cuando cambia el juego.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::hook::scan::{self, Image};
+
+/// Sube cuando cambia la forma de buscar, para descartar lo guardado.
+const REVISION: u32 = 8;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Offsets {
+    revision: u32,
+    stamp: u64,
+    pub packs: Option<Packs>,
+    pub query: Option<Query>,
+    /// Desfase, dentro de un jugador, de la huella de su nombre.
+    pub name: Option<u32>,
+    /// La función que mide un modelo entero.
+    pub bounds: Option<u32>,
+    pub hands: Option<Hands>,
+    pub items: Option<Items>,
+    /// Desfase, dentro de un jugador, de los datos que manda el servidor.
+    pub tags: Option<u32>,
+    pub poses: Option<Poses>,
+}
+
+/// Cómo calcula el juego la postura de cada criatura que dibuja.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Poses {
+    /// Quien dibuja una criatura, y quien ejecuta sus guiones por su nombre.
+    pub draw: u32,
+    pub script: u32,
+    /// En lo que recibe la primera, dónde está lo que se anima.
+    pub body: u32,
+    /// En lo que se anima: si es de un menú, y el último fotograma en que se hizo.
+    pub menu: u32,
+    pub last: u32,
+    /// Por qué fotograma va el mundo.
+    pub frame: u32,
+}
+
+/// Dónde pide el juego girar cada objeto del suelo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Items {
+    /// La llamada que lo gira, y en qué registro está entonces el objeto.
+    pub call: u32,
+    pub register: u8,
+    /// Las dos veces que lee cuánto flota.
+    pub bob: [u32; 2],
+    /// Desfases dentro del objeto: su número al azar y dónde se guarda su sitio.
+    pub seed: u32,
+    pub place: u32,
+    /// En la pila, la forma del bloque que es, y la función que dice si esa
+    /// forma se dibuja como un cubo.
+    pub shape: i32,
+    pub solid: u32,
+}
+
+/// Cómo se llega a lo que llevas en las manos y a su desgaste.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hands {
+    /// En la tabla del jugador: lo que lleva en la mano principal.
+    pub carried: u32,
+    /// Función que da sus dos manos y, en la tabla de eso, la de cada una.
+    pub both: u32,
+    pub slot: u32,
+    /// Buscan una etiqueta por su nombre: si está, y su número.
+    pub has: u32,
+    pub number: u32,
+}
+
+/// Quien junta los paquetes del servidor con los globales.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Packs {
+    pub compose: u32,
+    pub insert: u32,
+    pub erase: u32,
+    /// Desfase del aviso "se permiten los paquetes del jugador".
+    pub allow_global: u32,
+}
+
+/// La consulta de animación que sirve de canal con el pack de LeX.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Query {
+    /// Dónde está guardado el puntero a la función.
+    pub slot: u32,
+    pub call: u32,
+    /// Desfase de la entidad dentro del contexto de la consulta.
+    pub actor: u32,
+}
+
+impl Offsets {
+    pub fn find(image: &Image) -> Self {
+        let (packs, query) = std::thread::scope(|s| {
+            let packs = s.spawn(|| find_packs(image));
+            let query = find_query(image);
+            (packs.join().unwrap_or(None), query)
+        });
+        Self { revision: REVISION, stamp: image.stamp, packs, query, name: find_name(image), bounds: find_bounds(image), hands: find_hands(image), items: find_items(image), tags: find_tags(image), poses: find_poses(image) }
+    }
+
+    fn complete(&self) -> bool {
+        self.packs.is_some() && self.query.is_some() && self.name.is_some() && self.bounds.is_some() && self.hands.is_some() && self.items.is_some() && self.tags.is_some() && self.poses.is_some()
+    }
+
+    /// Lo que falta aquí y sí se encontró otra vez en este mismo juego.
+    fn fill(&mut self, old: Self) {
+        self.packs = self.packs.take().or(old.packs);
+        self.query = self.query.take().or(old.query);
+        self.name = self.name.or(old.name);
+        self.bounds = self.bounds.or(old.bounds);
+        self.hands = self.hands.take().or(old.hands);
+        self.items = self.items.take().or(old.items);
+        self.tags = self.tags.or(old.tags);
+        self.poses = self.poses.take().or(old.poses);
+    }
+
+    /// Lo guardado si es de esta versión del juego y está todo; si no, lo busca y
+    /// lo guarda.
+    pub fn cached(image: &Image, file: &Path) -> (Self, bool) {
+        let old = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).filter(|o| o.revision == REVISION && o.stamp == image.stamp);
+        if let Some(old) = old.as_ref().filter(|o| o.complete()) {
+            return (old.clone(), true);
+        }
+        let mut new = Self::find(image);
+        if let Some(old) = old {
+            new.fill(old);
+        }
+        if let Ok(text) = serde_json::to_vec_pretty(&new) {
+            let _ = std::fs::write(file, text);
+        }
+        (new, false)
+    }
+}
+
+/// La función que compone la lista de paquetes recorre vectores de elementos
+/// de 288 bytes: la división entre ese tamaño deja una constante reconocible.
+/// Dentro llama cuatro veces a "insertar rango" y una a "borrar".
+fn find_packs(image: &Image) -> Option<Packs> {
+    const DIVIDE_BY_288: [u8; 8] = 0x8E38_E38E_38E3_8E39u64.to_le_bytes();
+    let mut functions: Vec<Range<u32>> = image.find_code(&DIVIDE_BY_288).into_iter().filter_map(|at| image.function(at)).collect();
+    functions.dedup();
+    let mut found = Vec::new();
+    for f in functions {
+        if f.end - f.start > 0x800 {
+            continue;
+        }
+        let code = image.instructions(&f);
+        let mut calls: Vec<(usize, u32)> = Vec::new();
+        let mut times: HashMap<u32, usize> = HashMap::new();
+        for (i, (rva, ins, bytes)) in code.iter().enumerate() {
+            if ins.is_call_rel()
+                && let Some(to) = scan::target(*rva, ins, bytes)
+            {
+                calls.push((i, to));
+                *times.entry(to).or_default() += 1;
+            }
+        }
+        let Some(insert) = times.iter().find(|(_, n)| **n == 4).map(|(t, _)| *t) else { continue };
+        let inserts: Vec<usize> = calls.iter().filter(|c| c.1 == insert).map(|c| c.0).collect();
+        let Some((last, erase)) = calls.last().copied() else { continue };
+        if erase == insert || last < inserts[3] {
+            continue;
+        }
+        // Cada inserción recibe en r9 cuántos paquetes copia: imul r9,constante.
+        let counted = |call: usize| {
+            code[call.saturating_sub(4)..call].iter().any(|(_, ins, bytes)| ins.map == 1 && ins.opcode == 0xAF && ins.start > 0 && bytes[ins.start - 1] & 0x4C == 0x4C && ins.modrm.is_some_and(|m| (m >> 3) & 7 == 1))
+        };
+        if !inserts.iter().all(|c| counted(*c)) {
+            continue;
+        }
+        // cmp byte [reg+desfase],1 entre la primera y la segunda inserción.
+        let flag = code[inserts[0]..inserts[1]].iter().find_map(|(_, ins, bytes)| {
+            let m = ins.modrm?;
+            (ins.map == 0 && ins.opcode == 0x80 && m >> 6 == 2 && (m >> 3) & 7 == 7 && bytes.last() == Some(&1))
+                .then(|| u32::from_le_bytes(bytes[ins.len - 5..ins.len - 1].try_into().unwrap()))
+        });
+        if let Some(allow_global) = flag {
+            found.push(Packs { compose: f.start, insert, erase, allow_global });
+        }
+    }
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+/// Mide un modelo: recorre sus piezas y, de cada una, sus cubos de 0xF0 bytes con
+/// los vértices en 0x30…0x38. Ese bucle no se parece a nada más.
+fn find_bounds(image: &Image) -> Option<u32> {
+    const PARTS: &[u8] = b"\xF2\x0F\x11\x42\x10\x48\x8B\x79\x38\x48\x8B\x59\x40\x48\x39\xDF\x74\x16\x66\x90\x48\x8B\x0F\x48\x89\xF2\xE8";
+    const CUBES: &[u8] = b"\x48\x8B\x81\xD8\x00\x00\x00\x48\x8B\x89\xE0\x00\x00\x00\x48\x39\xC8\x0F\x84";
+    const STEP: &[u8] = b"\x48\x05\xF0\x00\x00\x00\x48\x39\xC8\x0F\x84";
+    const VERTICES: &[u8] = b"\x4C\x8B\x40\x30\x4C\x8B\x48\x38\x4D\x39\xC8";
+    let [site] = image.find_code(PARTS)[..] else { return None };
+    let call = site + PARTS.len() as u32;
+    let to = i32::from_le_bytes(image.bytes(call, 4)?.try_into().ok()?);
+    let part = image.bytes(call.checked_add(4)?.checked_add_signed(to)?, 0x120)?;
+    let has = |what: &[u8]| part.windows(what.len()).any(|w| w == what);
+    // Cuatro vértices por vuelta, de 20 bytes cada uno.
+    (part.starts_with(CUBES) && has(STEP) && has(VERTICES) && has(b"\x49\x83\xC0\x50\x4D\x39\xC8")).then_some(())?;
+    Some(image.function(site)?.start)
+}
+
+/// `query.is_item_equipped` mira las manos y `query.armor_damage_slot`, la
+/// etiqueta «Damage» de una pieza: de ahí salen las funciones que hacen falta.
+fn find_hands(image: &Image) -> Option<Hands> {
+    let (_, call) = query_slot(image, "query.is_item_equipped")?;
+    let f = image.function(call)?;
+    let code = image.instructions(&f);
+    let (mut carried, mut both, mut slot, mut after) = (None, None, None, false);
+    for (rva, ins, bytes) in &code {
+        let Some(m) = ins.modrm else {
+            // Tras `add rcx,8`, la primera llamada da las dos manos.
+            if after && both.is_none() && ins.is_call_rel() {
+                both = scan::target(*rva, ins, bytes);
+            }
+            continue;
+        };
+        let load = ins.map == 0 && ins.opcode == 0x8B;
+        // mov r,[r+x] sobre la tabla del jugador.
+        if carried.is_none() && load && m >> 6 == 2 && m & 7 != 4 {
+            carried = bytes[ins.len - 4..].try_into().ok().map(u32::from_le_bytes).filter(|v| v % 8 == 0 && *v < 0x2000);
+        }
+        if ins.map == 0 && ins.opcode == 0x83 && m == 0xC1 && bytes[ins.len - 1] == 8 {
+            after = true;
+        }
+        if both.is_some() && slot.is_none() && load && m >> 6 == 1 && m & 7 != 4 {
+            slot = Some(u32::from(bytes[ins.len - 1])).filter(|v| v % 8 == 0);
+        }
+    }
+    let (_, damage) = query_slot(image, "query.armor_damage_slot")?;
+    let f = image.function(damage)?;
+    let word = image.text("Damage")?;
+    let from = *image.leas(word).iter().find(|l| f.contains(l))?;
+    let mut calls = image.instructions(&f).into_iter().filter(|(rva, ins, _)| *rva > from && ins.is_call_rel()).filter_map(|(rva, ins, bytes)| scan::target(rva, &ins, bytes));
+    Some(Hands { carried: carried?, both: both?, slot: slot?, has: calls.next()?, number: calls.next()? })
+}
+
+/// Los objetos del suelo giran un radian por segundo: el tiempo menos 0,025, sin
+/// bajar de cero, por 57,295776 grados. Nada más en el juego hace esa cuenta.
+fn find_items(image: &Image) -> Option<Items> {
+    const TURN: &[u8] = b"\xF3\x0F\x5F\xF8\xF3\x0F\x59\x3D";
+    let number = |rva: u32, ins: &crate::hook::x86::Insn, bytes: &[u8]| -> Option<f32> { Some(f32::from_le_bytes(image.bytes(scan::rip_target(rva, ins, bytes)?, 4)?.try_into().ok()?)) };
+    let is = |v: Option<f32>, wanted: f32| v.is_some_and(|v| (v - wanted).abs() < 1e-5);
+    // Lo que apunta una instrucción suelta de ocho bytes acabada en su distancia.
+    let near = |at: u32| -> Option<f32> {
+        let b = image.bytes(at, 8)?;
+        let to = (at + 8).wrapping_add_signed(i32::from_le_bytes(b[4..].try_into().ok()?));
+        Some(f32::from_le_bytes(image.bytes(to, 4)?.try_into().ok()?))
+    };
+    let sites: Vec<u32> = image.find_code(TURN).into_iter().filter(|at| is(near(at - 8), -0.025) && is(near(at + 4), 57.295776)).collect();
+    let [site] = sites[..] else { return None };
+    let f = image.function(site)?;
+    let code = image.instructions(&f);
+    let here = code.iter().position(|c| c.0 == site)?;
+    let long = |ins: &crate::hook::x86::Insn, bytes: &[u8]| bytes[ins.len - 4..].try_into().ok().map(u32::from_le_bytes);
+    // movaps xmm2,xmm7 y la llamada.
+    let turn = (here..(here + 24).min(code.len())).find(|i| code[*i].1.is_call_rel() && code[here..*i].iter().any(|c| c.2 == b"\x0F\x28\xD7"))?;
+    let (mut bob, mut seed, mut register) = (Vec::new(), None, None);
+    for (rva, ins, bytes) in &code[here.saturating_sub(110)..here] {
+        let Some(m) = ins.modrm.filter(|_| ins.map == 1 && bytes[0] == 0xF3) else { continue };
+        if ins.opcode == 0x10 && ins.len == 8 && ins.rip.is_some() && is(number(*rva, ins, bytes), 0.1) {
+            bob.push(*rva);
+        }
+        // addss xmm0,[objeto+x]: su número al azar.
+        if ins.opcode == 0x58 && m >> 6 == 2 && m & 7 != 4 {
+            seed = long(ins, bytes);
+            register = Some(m & 7 | if bytes[1] & 0xF0 == 0x40 { (bytes[1] & 1) << 3 } else { 0 });
+        }
+    }
+    let register = register?;
+    // mov r,[objeto+x] y enseguida sus alturas: movss xmm0,[r+4].
+    let place = code[..here].windows(2).find_map(|w| {
+        let ((_, a, ab), (_, b, bb)) = (&w[0], &w[1]);
+        let (m, n) = (a.modrm?, b.modrm?);
+        let from = m & 7 | (ab[0] & 1) << 3;
+        (a.map == 0 && a.opcode == 0x8B && ab[0] & 0xF8 == 0x48 && m >> 6 == 2 && from == register && b.map == 1 && b.opcode == 0x10 && bb[0] == 0xF3 && n >> 6 == 1 && n & 7 == (m >> 3) & 7 && bb[b.len - 1] == 4).then(|| long(a, ab))?
+    })?;
+    // Después, mov rcx,[rbp+x] y la primera llamada que hay.
+    let next = (turn + 1..code.len()).find(|i| code[*i].1.is_call_rel())?;
+    let shape = code[turn + 1..next].iter().rev().find_map(|(_, ins, bytes)| (ins.map == 0 && ins.opcode == 0x8B && ins.modrm? == 0x8D).then(|| long(ins, bytes))?)? as i32;
+    let solid = scan::target(code[next].0, &code[next].1, code[next].2)?;
+    Some(Items { call: code[turn].0, register, bob: bob.try_into().ok()?, seed: seed?, place, shape, solid })
+}
+
+/// Función que ejecuta una consulta de animación: se registra con su nombre y,
+/// justo antes, con la tabla virtual del objeto que la envuelve.
+fn query_slot(image: &Image, name: &str) -> Option<(u32, u32)> {
+    let text = image.text(name)?;
+    let site = *image.leas(text).first()?;
+    let f = image.function(site)?;
+    let mut last = None;
+    for (rva, ins, bytes) in image.instructions(&f) {
+        if rva == site {
+            return last;
+        }
+        if ins.map == 0
+            && ins.opcode == 0x8D
+            && let Some(table) = scan::rip_target(rva, &ins, bytes)
+            && table % 8 == 0
+        {
+            let code = |i: u32| image.pointer(table + i * 8).filter(|p| image.in_text(*p));
+            // La función puede estar ya desviada por otro LeX cargado antes: la
+            // tabla se reconoce por las que van delante.
+            if code(0).is_some() && code(1).is_some() {
+                last = Some((table + 16, code(2).unwrap_or(0)));
+            }
+        }
+    }
+    None
+}
+
+fn find_query(image: &Image) -> Option<Query> {
+    let (slot, call) = query_slot(image, lex_core::channel::CARRIER)?;
+    // `query.is_alive` empieza leyendo la entidad del contexto: mov rcx,[rdx+x]
+    let (_, alive) = query_slot(image, "query.is_alive")?;
+    let actor = image.function(alive).and_then(|f| {
+        image.instructions(&f).iter().take(6).find_map(|(_, ins, bytes)| {
+            let m = ins.modrm?;
+            if ins.map != 0 || ins.opcode != 0x8B || m & 7 != 2 {
+                return None;
+            }
+            match m >> 6 {
+                1 => Some(u32::from(bytes[ins.len - 1])),
+                2 => Some(u32::from_le_bytes(bytes[ins.len - 4..].try_into().ok()?)),
+                _ => None,
+            }
+        })
+    })?;
+    Some(Query { slot, call, actor })
+}
+
+/// El marcador de debajo del nombre se guarda en cada jugador como su dato 84.
+/// Quien lo pone hace `mov rcx,[jugador+x]`, `test rcx,rcx`, un salto y
+/// `mov rax,[rcx]`, `mov rdx,[rax+84·8]`.
+fn find_tags(image: &Image) -> Option<u32> {
+    let mut set = b"\x48\x8B\x01\x48\x8B\x90".to_vec();
+    set.extend((super::tags::BELOW as u32 * 8).to_le_bytes());
+    let mut found = Vec::new();
+    for site in image.leas(image.text("belowname")?) {
+        let Some(f) = image.function(site) else { continue };
+        let Some(code) = image.bytes(f.start, (f.end - f.start) as usize) else { continue };
+        for at in (0..code.len().saturating_sub(set.len())).filter(|at| code[*at..].starts_with(&set)) {
+            // La carga más cercana de antes que se comprueba enseguida.
+            let load = (at.saturating_sub(24)..at.saturating_sub(9)).rev().find(|i| matches!(code[*i], 0x48 | 0x49) && code[i + 1] == 0x8B && code[i + 2] & 0xF8 == 0x88 && code[i + 2] != 0x8C && code[i + 7..].starts_with(b"\x48\x85\xC9"));
+            found.extend(load.and_then(|i| Some(u32::from_le_bytes(code[i + 3..i + 7].try_into().ok()?))));
+        }
+    }
+    found.dedup();
+    let [at] = found[..] else { return None };
+    (at % 8 == 0 && at < 0x4000).then_some(at)
+}
+
+/// Quien dibuja una criatura lleva escrito su propio nombre. Dentro ejecuta el
+/// guion «initialize» y llama a quien dibuja el modelo, que es donde se compara
+/// el fotograma de la última postura con el de ahora.
+fn find_poses(image: &Image) -> Option<Poses> {
+    let named = *image.leas(image.text("DataDrivenRenderer - render")?).first()?;
+    let f = image.function(named)?;
+    let code = image.instructions(&f);
+    let calls = |from: usize| code[from..].iter().filter(|c| c.1.is_call_rel()).filter_map(|(rva, ins, bytes)| scan::target(*rva, ins, bytes));
+    // La última vez que lo nombra: primero se hace el nombre y luego se ejecuta.
+    // Hay varias copias de ese texto: se mira a cuál apunta.
+    let start = |to: u32| image.bytes(to, 11) == Some(b"initialize\0");
+    let site = code.iter().rposition(|(rva, ins, bytes)| ins.map == 0 && ins.opcode == 0x8D && scan::rip_target(*rva, ins, bytes).is_some_and(start))?;
+    let script = calls(site).nth(1)?;
+    (calls(site).filter(|c| *c == script).count() >= 3).then_some(())?;
+    // mov A,[datos+x]; mov r,[A]; mov r,[r+8]; mov rcx,A
+    let body = code.windows(4).find_map(|w| {
+        let long = |i: usize| w[i].1.map == 0 && w[i].1.opcode == 0x8B && w[i].2[0] & 0xF8 == 0x48;
+        let m: Vec<u8> = w.iter().map_while(|c| c.1.modrm).collect();
+        let [a, b, c, d] = m[..] else { return None };
+        let which = (a >> 3) & 7 | (w[0].2[0] & 4) << 1;
+        let from = |rex: u8, m: u8| m & 7 | (rex & 1) << 3;
+        let moved = match w[3].1.opcode {
+            0x8B => ((d >> 3) & 7 | (w[3].2[0] & 4) << 1, from(w[3].2[0], d)),
+            0x89 => (from(w[3].2[0], d), (d >> 3) & 7 | (w[3].2[0] & 4) << 1),
+            _ => return None,
+        };
+        (long(0) && long(1) && long(2) && a >> 6 == 1 && a & 7 != 4 && b >> 6 == 0 && from(w[1].2[0], b) == which && c >> 6 == 1 && w[2].2.last() == Some(&8) && d >> 6 == 3 && moved == (1, which))
+            .then(|| u32::from(w[0].2[w[0].1.len - 1]))
+    })?;
+    // cmp dword [r+x],2; mov r,[r+y]; lea r,[menús]; lea r,[mundo]
+    let mut targets: Vec<u32> = calls(0).collect();
+    targets.sort_unstable();
+    targets.dedup();
+    let (menu, last, frame) = targets.into_iter().filter(|t| *t != script).find_map(|t| {
+        let model = image.function(t)?;
+        image.instructions(&model).windows(4).find_map(|w| {
+            let far = |i: usize| -> Option<u32> { Some(u32::from_le_bytes(w[i].2.get(w[i].1.len.checked_sub(4)?..)?.try_into().ok()?)) };
+            let (cmp, load) = (&w[0], &w[1]);
+            let is = |i: usize, opcode: u8| w[i].1.map == 0 && w[i].1.opcode == opcode;
+            let long = |i: usize| w[i].1.modrm.is_some_and(|m| m >> 6 == 2 && m & 7 != 4);
+            if !(is(0, 0x83) && long(0) && (cmp.1.modrm? >> 3) & 7 == 7 && cmp.2.last() == Some(&2) && is(1, 0x8B) && long(1) && load.2[0] & 0xF8 == 0x48 && is(2, 0x8D) && is(3, 0x8D)) {
+                return None;
+            }
+            let menu = u32::from_le_bytes(cmp.2.get(cmp.1.len - 5..cmp.1.len - 1)?.try_into().ok()?);
+            let (menus, world) = (scan::rip_target(w[2].0, &w[2].1, w[2].2)?, scan::rip_target(w[3].0, &w[3].1, w[3].2)?);
+            (menus == world + 8 && menu % 4 == 0 && menu < 0x1000).then_some((menu, far(1).filter(|v| v % 8 == 0 && *v < 0x1000)?, world))
+        })
+    })?;
+    Some(Poses { draw: f.start, script, body, menu, last, frame })
+}
+
+/// `query.get_name` responde con la huella que guarda la entidad:
+/// `mov rax,[rdx+entidad]`, `test`, `je`, `mov rcx,[rax+x]`.
+fn find_name(image: &Image) -> Option<u32> {
+    let (_, call) = query_slot(image, "query.get_name")?;
+    image.instructions(&(call..call + 0x20)).iter().take(5).find_map(|(_, ins, bytes)| {
+        let m = ins.modrm?;
+        (ins.map == 0 && ins.opcode == 0x8B && m >> 6 == 2 && m & 7 == 0).then(|| u32::from_le_bytes(bytes[ins.len - 4..].try_into().unwrap_or_default()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Se ejecuta contra el Minecraft instalado; sin él, no comprueba nada.
+    #[test]
+    fn encuentra_las_funciones_del_juego_instalado() {
+        let Some(path) = ["C", "D", "E", "F"].iter().map(|d| format!("{d}:/XboxGames/Minecraft for Windows/Content/Minecraft.Windows.exe")).find(|p| Path::new(p).exists()) else {
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let image = Image::from_file(&bytes).unwrap();
+        let start = std::time::Instant::now();
+        let found = Offsets::find(&image);
+        println!("{found:#X?} en {:?}", start.elapsed());
+        println!("{}", serde_json::to_string(&found).unwrap());
+        assert!(found.packs.is_some(), "no se encontró la lista de paquetes");
+        assert!(found.query.is_some(), "no se encontró el canal de animación");
+        assert!(found.name.is_some(), "no se encontró el nombre de los jugadores");
+        assert!(found.bounds.is_some(), "no se encontró la medida de los modelos");
+        assert!(found.hands.is_some(), "no se encontró lo que llevas en las manos");
+        assert!(found.items.is_some(), "no se encontró el giro de los objetos del suelo");
+        assert!(found.tags.is_some(), "no se encontró lo que va escrito sobre los jugadores");
+        assert!(found.poses.is_some(), "no se encontró la postura de las criaturas");
+        assert!(found.complete());
+    }
+}

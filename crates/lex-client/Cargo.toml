@@ -1,0 +1,59 @@
+[package]
+name = "lex-client"
+description = "El cliente que vive dentro de Minecraft: ganchos, HUD y menú"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "LeXClient"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Órdenes desde un archivo para probar el cliente sin manos (nunca en una versión publicada).
+dev = []
+
+[dependencies]
+lex-core.workspace = true
+lex-ui.workspace = true
+lex-pack.workspace = true
+lex-cosmetics.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+memchr.workspace = true
+egui.workspace = true
+png.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct3D12",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Media",
+  "Win32_Media_Audio",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_Kernel",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Input",
+  "Win32_UI_WindowsAndMessaging",
+]

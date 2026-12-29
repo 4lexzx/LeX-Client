@@ -1,0 +1,4 @@
+# Enlaza las bibliotecas de C dentro del binario: así el DLL y el launcher
+# funcionan en cualquier Windows sin copiar nada a su lado.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-static", "-C", "target-cpu=x86-64-v2"]

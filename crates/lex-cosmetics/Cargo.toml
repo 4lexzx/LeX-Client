@@ -1,0 +1,10 @@
+[package]
+name = "lex-cosmetics"
+description = "Los cosméticos de LeX: modelos, texturas, animaciones y su vista previa"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+png.workspace = true
