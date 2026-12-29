@@ -96,6 +96,10 @@ pub struct Built {
 }
 
 impl Item {
+    /// Unas alas de las pequeñas.
+    pub fn small(&self) -> bool {
+        self.id.starts_with("wings-mini-")
+    }
     /// Con un solo dibujo, para las tarjetas.
     pub fn still(&self) -> Built {
         self.made(1)
@@ -179,11 +183,12 @@ pub fn of(slot: Slot) -> &'static [Item] {
 pub fn find(slot: Slot, id: &str) -> Option<usize> {
     let id = match id {
         "wings-miniangel" => "wings-angel",
-        "wings-miniangelrgb" | "wings-minirgb" => "wings-rgb",
-        "wings-miniend" | "wings-morpho" | "wings-minimorpho" => "wings-end",
-        "wings-minifrost" => "wings-frost",
+        "wings-miniangelrgb" | "wings-minirgb" => "wings-mini-neon",
+        "wings-morpho" | "wings-minimorpho" => "wings-end",
+        "wings-miniend" => "wings-mini-dragon",
+        "wings-minifrost" => "wings-mini-frost",
         "wings-minigold" => "wings-gold",
-        "wings-minimagma" => "wings-magma",
+        "wings-minimagma" => "wings-mini-ember",
         // Las mascotas corrientes se fueron: a la nueva que más se les parece.
         "pet-cat" | "pet-cat-black" | "pet-blackcat" | "pet-lynx" | "pet-wildlynx" | "pet-cat-orange" | "pet-redcat" | "pet-orangecat" | "pet-calico" | "pet-cat-gray" | "pet-cat-white"
         | "pet-graycat" | "pet-siamese" => "pet-vampirecat",

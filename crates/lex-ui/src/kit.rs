@@ -190,6 +190,7 @@ pub fn module_icon(id: &str) -> char {
         "Sin balanceo" => '\u{EA88}',
         "Sin mano" => '\u{E57E}',
         "Sin mareos" => '\u{E7BA}',
+        "Sin partículas de poción" => '\u{E954}',
         "Interfaz transparente" => '\u{E566}',
         "Zoom" => '\u{E310}',
         "Perspectiva libre" => '\u{E7A4}',

@@ -194,7 +194,11 @@ unsafe extern "system" fn mouse_state(this: *mut c_void, out: *mut Mouse) -> boo
             release(device);
         }
         let stale = blocked(this);
-        crate::log::guard("ratón", || filter(&mut *out, device as usize, stale));
+        crate::log::guard("ratón", || {
+            filter(&mut *out, device as usize, stale);
+            // Antes de que el juego se ponga a dibujar.
+            crate::game::world::glance();
+        });
         ok
     }
 }

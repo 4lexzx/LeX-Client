@@ -236,6 +236,9 @@ fn over(layers: &[Layer]) -> Json {
     layers.iter().filter(|l| l.id != ID).map(|l| json!([l.id, l.variant])).collect()
 }
 
+/// Lo que contesta el canal, antes de preguntar nada.
+const START: &str = "variable.lex_on = 0; variable.lex_c = 0; variable.lex_plate = 0; variable.lex_hu = 0;";
+
 /// Los archivos que son iguales con cualquier paquete, y lo que se le añade al
 /// jugador: solo cosas nuevas, nunca cambia las que trae.
 fn ours(wearing: &Wearing) -> (Files, Json) {
@@ -246,7 +249,7 @@ fn ours(wearing: &Wearing) -> (Files, Json) {
 
     // El canal: saludo, cada jugador que se dibuja y lo que solo se sabe de ti.
     let me = format!("variable.lex_me = {DOLL} ? 1 : query.is_local_player;");
-    let start = [me.clone(), "variable.lex_on = 0; variable.lex_c = 0; variable.lex_plate = 0;".into()].into_iter().chain(motion::start()).chain(capes::start());
+    let start = [me.clone(), START.into()].into_iter().chain(motion::start()).chain(capes::start());
     list(&mut d["scripts"], "initialize").extend(start.map(Json::from));
     // Con el módulo apagado llega un 1 justo; sin cliente, nada.
     let cloth = format!("temp.lex_t = {}; variable.lex_tela = (temp.lex_t > 0.5 && temp.lex_t < 1.5) ? 0 : 1;", ask(channel::VALUE, &[&channel::value::SWITCH.to_string(), "0"]));
@@ -256,8 +259,9 @@ fn ours(wearing: &Wearing) -> (Files, Json) {
         "variable.lex_on = variable.lex_me && !(variable.is_first_person ?? 0) && !(variable.map_face_icon ?? 0);".into(),
         format!("variable.lex_c = {};", ask(channel::HELLO, &[&channel::VERSION.to_string(), &catalog::stamp().to_string()])),
         format!("variable.lex_plate = {DOLL} ? 0 : {};", ask(channel::PLAYER, &channel::PLAYER_ARGS)),
-        // El muñeco del inventario usa lo que se movió en el mundo.
-        format!("!{DOLL} && variable.lex_me ? {{ variable.lex_c = {}; {body} }};", ask(channel::LOCAL, &channel::LOCAL_ARGS)),
+        // El muñeco del inventario usa lo que se movió en el mundo. `lex_hu` es lo que
+        // te queda de estar rojo por un golpe: la consulta del juego da siempre cero.
+        format!("!{DOLL} && variable.lex_me ? {{ variable.lex_hu = {}; {body} }};", ask(channel::LOCAL, &channel::LOCAL_ARGS)),
     ];
     list(&mut d["scripts"], "pre_animation").extend(lines.map(Json::from));
     crate::bodies::boxes(&mut files, d);
@@ -436,7 +440,7 @@ mod tests {
                 _ => {}
             }
         }
-        let start: Vec<String> = motion::start().into_iter().chain(capes::start()).chain(["variable.lex_me = 0; variable.lex_on = 0;".into()]).collect();
+        let start: Vec<String> = motion::start().into_iter().chain(capes::start()).chain(["variable.lex_me = 0;".into(), START.into()]).collect();
         let (mut files, mut d) = (Files::new(), json!({ "scripts": { "initialize": start } }));
         slot(&mut files, &mut d, Slot::Aura, &Wearing::new());
         crate::sparks::add(&mut files, &mut d, &Wearing::new());

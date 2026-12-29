@@ -83,8 +83,13 @@ fn start() {
     };
     careful::open(dir.join("seguro.json"), format!("{} {:x}", env!("CARGO_PKG_VERSION"), image.stamp));
     let begin = std::time::Instant::now();
-    let (offsets, saved) = game::offsets::Offsets::cached(&image, &dir.join("juego.json"));
+    let (offsets, saved) = game::offsets::Offsets::cached(&image, &dir.join("juego.json"), MINE.load(Ordering::Relaxed) == 1);
     info!("funciones del juego: paquetes {}, canal {} ({} en {:?})", offsets.packs.is_some(), offsets.query.is_some(), if saved { "guardadas" } else { "buscadas" }, begin.elapsed());
+    let missing = offsets.missing();
+    if !missing.is_empty() {
+        warning!("no se encontró en el juego lo que necesita: {}", missing.join(", "));
+    }
+    let _ = game::offsets::LOST.set(missing);
     game::packs::load_needed(&dir);
     game::wardrobe::load(&dir);
     if let Some(p) = &offsets.packs {
@@ -99,11 +104,17 @@ fn start() {
     if let Some(p) = &offsets.poses {
         game::crowd::prepare(base, p);
     }
+    if let Some(at) = offsets.attack {
+        game::attack::install(base, at);
+    }
     if let Some(h) = &offsets.hands {
         game::hands::install(base..base + image.size, h);
     }
     if let Some(i) = &offsets.items {
         game::items::install(base, i);
+    }
+    if let Some(h) = &offsets.held {
+        game::held::install(base, h);
     }
     if !input::cursor::install() {
         warning!("el control del cursor quedó incompleto");

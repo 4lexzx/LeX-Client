@@ -299,6 +299,7 @@ fn visual_modules(add: &mut dyn FnMut(Builder)) {
     add(module("Sin balanceo", Visual, "La cámara no se mueve al andar").game(&[Fixed("gfx_viewbobbing", 0.0)]).words("bobbing"));
     add(module("Sin mano", Visual, "Oculta tu mano").game(&[Fixed("gfx_hidehand", 1.0)]));
     add(module("Sin mareos", Visual, "Sin la distorsión de portales y náuseas ni los pulsos de oscuridad").game(&[Fixed("screen_distortion", 0.0), Fixed("darkness_effect_modifier", 0.0)]).words("nausea distorsion portal"));
+    add(module("Sin partículas de poción", Visual, "Las de tus pociones no te tapan la vista en primera persona. En F5 y a los demás se les ven").on().words("efectos remolinos burbujas potion particles"));
     add(module("Interfaz transparente", Visual, "La barra de objetos y el resto del HUD del juego, más transparentes").with(vec![slider("Opacidad", 0.6, 0.1, 1.0, 0.05, "")]).game(&[From("gfx_interface_opacity", "Opacidad", 1.0)]));
     add(module("Chat", Visual, "Tamaño de la letra y fondo del chat").with(vec![slider("Fondo", 0.3, 0.0, 1.0, 0.05, ""), slider("Letra", 12.0, 8.0, 24.0, 1.0, "").label("Tamaño de letra")]).game(&[From("gfx_chat_background_opacity", "Fondo", 1.0), From("chat_font_size", "Letra", 1.0)]).words("mensajes"));
     add(module("Sin ayudas", Visual, "Quita los consejos y los nombres de teclas de la pantalla").game(&[Fixed("gfx_hide_tooltips", 1.0), Fixed("game_tips_enabled", 0.0), Fixed("show_control_tips", 0.0)]).words("tooltips consejos tutorial"));

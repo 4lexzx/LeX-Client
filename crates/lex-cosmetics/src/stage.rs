@@ -312,7 +312,7 @@ impl Stage {
             ("query.target_x_rotation", self.look[0] + self.nod[0]),
             ("query.target_y_rotation", self.look[1] + self.nod[1]),
             ("query.body_y_rotation", 0.0),
-            ("query.hurt_time", 0.0),
+            ("variable.lex_hu", 0.0),
             ("variable.attack_time", if d.hit { (self.time * 2.5).fract() } else { 0.0 }),
         ] {
             self.values.set(self.names.place(n), v);
@@ -426,7 +426,7 @@ impl Stage {
     /// Desde dónde se mira: hay cosas que siempre te dan la cara.
     fn look(&mut self, yaw: f32, pitch: f32) {
         let yaw = (yaw + 900.0).rem_euclid(360.0) - 180.0;
-        for (n, v) in [("query.camera_rotation(0)", pitch), ("query.camera_rotation(1)", yaw), ("variable.lex_mx", pitch), ("variable.lex_my", yaw)] {
+        for (n, v) in [("variable.lex_mx", pitch), ("variable.lex_my", yaw)] {
             self.set(n, v);
         }
     }

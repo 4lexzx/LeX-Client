@@ -30,7 +30,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::info;
 use crate::game::world::{self, Event};
-use crate::game::{effects, hands, items, molang, options, packs, players, view, wardrobe};
+use crate::game::{effects, hands, held, items, molang, offsets, options, packs, players, swirls, view, wardrobe};
 use crate::input::{ESCAPE, Input, LBUTTON, RBUTTON, RETURN, gameinput, window};
 #[cfg(feature = "dev")]
 use crate::warning;
@@ -367,6 +367,7 @@ impl App {
         world::set_value(value::SWITCH, Some([bit(cape.enabled), bit(name.enabled), hearts.choice("Estilo") as f32, bit(own)]));
         let m = c.module("Física de objetos");
         items::configure(m.enabled, m.float("Giro al caer"), m.float("Tamaño"), m.float("Altura"));
+        swirls::configure(c.module("Sin partículas de poción").enabled);
         let m = c.module("Objeto en la mano");
         for (which, side, skip) in [(value::HAND_RIGHT, 1.0, 2), (value::HAND_LEFT, -1.0, 1)] {
             let at = |name: &str, by: f32| m.float(name) * by + value::HAND_ZERO;
@@ -374,6 +375,9 @@ impl App {
             let how = || [m.float("Tamaño"), at("Separación", side), at("Altura", 1.0), at("Distancia", 1.0)];
             world::set_value(which, (m.enabled && m.choice("Mano") != skip).then(how));
         }
+        // Lo que coloca el juego se mide en bloques, no en dieciseisavos.
+        let by = |name: &str| m.float(name) / 16.0;
+        held::configure([(1.0, 2), (-1.0, 1)].map(|(side, skip)| (m.enabled && m.choice("Mano") != skip).then(|| [m.float("Tamaño"), by("Separación") * side, by("Altura"), by("Distancia")])));
         let out = |skip: usize| if m.on("También en tercera persona") && m.choice("Mano") != skip { m.float("Tamaño") } else { 1.0 };
         world::set_value(value::HAND_OUT, m.enabled.then(|| [out(2), out(1), 0.0, 0.0]));
         self.tweaks.hurry();
@@ -619,6 +623,7 @@ impl App {
 
     fn watch_world(&mut self, input: &Input, playing: bool, now: f64) {
         let click = playing && input.pressed(LBUTTON);
+        world::glance();
         let events = world::with(|w| {
             if click {
                 w.click(now, input.clicks);
@@ -639,7 +644,7 @@ impl App {
             } else if events.contains(&Event::Hit) {
                 play("Al golpear");
             }
-            if events.contains(&Event::Hit) || events.contains(&Event::Kill) {
+            if events.contains(&Event::Strike) || events.contains(&Event::Kill) {
                 self.hit_at = now;
             }
         }
@@ -765,7 +770,7 @@ impl App {
             d.combat = w.combat.fight.filter(|f| now - f.1 < 8.0).map(|f| (now - f.0) as f32);
             (d.kills, d.best_streak) = (w.combat.kills, w.combat.best);
             d.show_kills = w.company || w.combat.kills > 0;
-            let age = (now - w.combat.hit_at) as f32;
+            let age = (now - w.combat.hit_at.max(w.combat.strike_at)) as f32;
             if let Some(p) = w.target().filter(|_| inside && age < keep) {
                 let (health, estimated) = w.health_of(p);
                 rival = Some((p.actor, Rival { name: p.name.clone().unwrap_or_default(), health, max_health: p.max_health.max(1.0), estimated, armor: p.armor.map(|m| m.map(|material| hud::Piece { material, damage: 0 })), distance: w.distance_to(p), head: None, age }));
@@ -806,6 +811,9 @@ impl App {
             let placed = hud::draw(&p, &kit, &self.config.modules, &self.data, screen, base);
             if self.why == Why::Playing && !self.config.theme.chat_room {
                 self.make_room(&placed, screen, now);
+            }
+            if self.why == Why::Playing {
+                self.settle(&p, &kit, screen, base, now);
             }
         }
         if on_screen && self.view == View::Closed {
@@ -921,10 +929,16 @@ impl App {
             let name = players::own_name();
             if tag.enabled && me.alive && !me.first_person && !name.is_empty() {
                 let fov = view::fov(self.size, now).or_else(|| options::get("gfx_field_of_view")).unwrap_or(70.0);
-                if let Some((at, block)) = hud::above_you(screen, ABOVE + hat(), me.pitch, me.distance, fov) {
+                // De frente, la cámara te mira a ti: sube cuando tú miras al suelo.
+                let down = if options::get(tweaks::VIEW) == Some(2.0) { -me.pitch } else { me.pitch };
+                if let Some((at, block)) = hud::above_you(screen, ABOVE + hat(), down, me.distance, fov) {
                     hud::nametag(p, kit, at, &name, tag, block * hud::TAG_PIXEL);
                 }
             }
+        }
+        if !self.config.module("Aviso de armadura").enabled {
+            // Apagado, se va en el momento; encendido otra vez, vuelve a avisar.
+            (self.alert, self.worn) = (None, [false; 4]);
         }
         if let Some((text, at)) = &self.alert {
             let (since, alpha) = ((now - at) as f32, |t: f32| (t / 0.15).clamp(0.0, 1.0));
@@ -968,6 +982,23 @@ impl App {
         for q in placed.iter().filter(|q| q.part.is_none() && q.rect.intersects(chat)) {
             let free = (screen.height() - q.rect.height()).max(1.0);
             self.config.modules[q.module].place[1] = ((chat.top() - 8.0 - q.rect.height() - screen.top()) / free).clamp(0.0, 1.0);
+        }
+        self.changed(now);
+    }
+
+    /// Lo que se enciende por primera vez y sigue donde viene de fábrica busca sitio
+    /// si ahí ya hay algo.
+    fn settle(&mut self, p: &egui::Painter, kit: &Kit, screen: Rect, base: f32, now: f64) {
+        let new: Vec<usize> = self.config.modules.iter().enumerate().filter(|(_, m)| m.enabled && m.is_hud() && !m.settled()).map(|(i, _)| i).collect();
+        if new.is_empty() {
+            return;
+        }
+        let taken = [self.hotbar(), self.chat_area(screen, CHAT_LINES)];
+        for i in new {
+            if hud::settle(p, kit, &mut self.config.modules, i, &taken, screen, base) {
+                info!("{} estaba encima de otro: se aparta a {:?}", self.config.modules[i].label, self.config.modules[i].place);
+            }
+            self.config.modules[i].settle();
         }
         self.changed(now);
     }
@@ -1076,6 +1107,14 @@ fn checks(now: f64) -> Vec<Check> {
         },
         Check { name: "Ratón y teclado", ok: gameinput::ready().then_some(true), detail: if gameinput::ready() { "Zoom y perspectiva libre listos".into() } else { "Se comprueba al mover el ratón en el juego".into() } },
     ];
+    // Un trozo del juego que ha cambiado, o que ya había tocado otro programa.
+    let mut lost = offsets::LOST.get().cloned().unwrap_or_default();
+    if !items::ready() && !lost.contains(&offsets::ITEMS) {
+        lost.push(offsets::ITEMS);
+    }
+    if !lost.is_empty() {
+        out.push(Check { name: "Dentro del juego", ok: Some(false), detail: format!("No funciona con el juego así: {}. Prueba a cerrarlo y abrirlo", lost.join(", ")) });
+    }
     let off = careful::off();
     if !off.is_empty() {
         // De una opción del juego se dice el módulo que la usa.

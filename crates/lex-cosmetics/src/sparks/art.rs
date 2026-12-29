@@ -225,6 +225,7 @@ arts! {
     ROCKET "cohete" 8 x 16 x 2 rocket;
     ASH "ceniza" 4 x 4 x 4 |p, f| p.each(|q| if chance(q[0] as i32 + 9, q[1] as i32 + 9, f as u32 + 4) > 0.32 { grey(0.55 + chance(q[0] as i32, q[1] as i32, 6) * 0.45) } else { CLEAR });
     STAR "estrella" 13 x 13 x 6 star;
+    DIZZY "mareo" 60 x 28 x 8 dizzy;
     HAND "mano" 30 x 38 x 6 hand;
     CRACK "grieta" 60 x 60 x 4 crack;
     WINDOW "ventana" 46 x 26 x 2 window;
@@ -1092,6 +1093,42 @@ fn star(p: &mut Px, f: usize) {
         if d < 1.5 { [255; 4] } else if (angle(q) * 10.0 - 0.0) as i32 % 2 == 0 { rgb(0xFFE071) } else { rgb(0xF2A81E) }
     });
     p.outline(rgb(0x5A2E04));
+}
+/// Cinco estrellas dando vueltas alrededor de una cabeza, con su cola de chispas.
+/// En ocho fotogramas cada una llega a donde estaba la que va dos por delante.
+fn dizzy(p: &mut Px, f: usize) {
+    let place = |deg: f32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        [c * 23.0, s * 7.5]
+    };
+    let mut all: Vec<f32> = (0..5).map(|i| i as f32 * 72.0 + f as f32 * 18.0).collect();
+    // Las de detrás, que se ven más arriba, primero.
+    all.sort_by(|a, b| place(*b)[1].total_cmp(&place(*a)[1]));
+    for deg in all {
+        let [mx, my] = place(deg);
+        let near = 0.5 - my / 15.0;
+        for i in 1..6 {
+            let [x, y] = place(deg - 6.0 - i as f32 * 6.5);
+            let c = [0xFFF6D0, 0xFFDC78, 0xF7B830, 0xDC9018, 0xA8640E][i - 1];
+            p.put((x + 30.0) as i32, (14.0 - y) as i32, faint(rgb(c), 1.0 - i as f32 * 0.13));
+        }
+        let size = 4.6 + near * 1.9;
+        p.each(|[x, y]| {
+            let q = [x - mx, y - my - 0.3];
+            let a = ((angle(q) * 5.0 - 1.25).rem_euclid(1.0) - 0.5).abs() * 2.0;
+            let edge = size * 0.42 / (0.42 + (1.0 - a) * 0.78);
+            let d = len(q);
+            if d > edge + 0.9 {
+                CLEAR
+            } else if d > edge {
+                rgb(0x5A2E04)
+            } else if d < 1.3 {
+                rgb(0xFFFBE0)
+            } else {
+                rgb(if (angle(q) * 10.0) as i32 % 2 == 0 { 0xFFE071 } else { 0xF2A81E })
+            }
+        });
+    }
 }
 /// Una mano de esqueleto que sale de la tierra y araña el aire.
 fn hand(p: &mut Px, f: usize) {

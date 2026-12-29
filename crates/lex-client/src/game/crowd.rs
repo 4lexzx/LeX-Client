@@ -193,7 +193,7 @@ impl People {
             return one.rested;
         }
         // Quien acaba de aparecer, o vuelve a verse, tiene una postura de otro momento.
-        let fresh = one.seen + 1 < frame || last + 1 < frame || last > frame;
+        let fresh = one.seen.saturating_add(1) < frame || last.saturating_add(1) < frame || last > frame;
         one.seen = frame;
         one.far = far;
         one.turn += one.rate;

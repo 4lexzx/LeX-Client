@@ -71,9 +71,10 @@ struct Keeper {
     hurt: f32,
 }
 
-/// Un fotograma tuyo, con lo que cuenta el pack de ti. `pos` son tus pies.
-pub fn see(actor: usize, a: &[f32], pos: V3, flags: u32, kills: u32) {
-    let (Some(&body), Some(&life), Some(&hurt)) = (a.get(channel::BODY), a.get(channel::LIFE), a.get(6)) else { return };
+/// Un fotograma tuyo, con lo que cuenta el pack de ti. `pos` son tus pies, y `hurt`
+/// lo que te queda de estar rojo por un golpe.
+pub fn see(actor: usize, a: &[f32], pos: V3, flags: u32, kills: u32, hurt: f32) {
+    let (Some(&body), Some(&life)) = (a.get(channel::BODY), a.get(channel::LIFE)) else { return };
     let clock = life * 20.0;
     let which = wardrobe::worn(Slot::Pet);
     let mut keeper = KEEPER.lock().unwrap_or_else(|e| e.into_inner());

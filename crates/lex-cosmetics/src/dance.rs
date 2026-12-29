@@ -926,3 +926,5 @@ pub fn matrix(k: f32) -> Dance {
         ..calm(6.0)
     })
 }
+
+pub mod small;

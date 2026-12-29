@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,7 @@ use crate::hook::scan::{self, Image};
 use crate::hook::x86;
 
 /// Sube cuando cambia la forma de buscar, para descartar lo guardado.
-const REVISION: u32 = 9;
+const REVISION: u32 = 11;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offsets {
@@ -25,9 +26,12 @@ pub struct Offsets {
     pub bounds: Option<u32>,
     pub hands: Option<Hands>,
     pub items: Option<Items>,
+    pub held: Option<Held>,
     /// Desfase, dentro de un jugador, de los datos que manda el servidor.
     pub tags: Option<u32>,
     pub poses: Option<Poses>,
+    /// La función con la que un jugador ataca a alguien.
+    pub attack: Option<u32>,
 }
 
 /// Cómo calcula el juego la postura de cada criatura que dibuja.
@@ -117,6 +121,18 @@ pub struct Query {
     pub actor: u32,
 }
 
+/// Lo que llevas en la mano y coloca el propio juego.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    /// Dónde llama a dibujarlo: en la mano derecha y en la izquierda.
+    pub calls: [u32; 2],
+}
+
+/// La física de los objetos del suelo, que además hay que poder colocar.
+pub const ITEMS: &str = "física de objetos";
+/// Lo que no funciona en este juego, para decirlo en el menú.
+pub static LOST: OnceLock<Vec<&'static str>> = OnceLock::new();
+
 impl Offsets {
     pub fn find(image: &Image) -> Self {
         let (packs, query) = std::thread::scope(|s| {
@@ -124,11 +140,29 @@ impl Offsets {
             let query = find_query(image);
             (packs.join().unwrap_or(None), query)
         });
-        Self { revision: REVISION, stamp: image.stamp, packs, query, name: find_name(image), bounds: find_bounds(image), hands: find_hands(image), items: find_items(image), tags: find_tags(image), poses: find_poses(image) }
+        Self { revision: REVISION, stamp: image.stamp, packs, query, name: find_name(image), bounds: find_bounds(image), hands: find_hands(image), items: find_items(image), held: find_held(image), tags: find_tags(image), poses: find_poses(image), attack: find_attack(image) }
     }
 
     fn complete(&self) -> bool {
-        self.packs.is_some() && self.query.is_some() && self.name.is_some() && self.bounds.is_some() && self.hands.is_some() && self.items.is_some() && self.tags.is_some() && self.poses.is_some()
+        self.missing().is_empty()
+    }
+
+    /// Lo que no puede funcionar porque no se ha encontrado de qué depende.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let all = [
+            ("prioridad sobre los servidores", self.packs.is_some()),
+            ("cosméticos y vida de los demás", self.query.is_some()),
+            ("nombres de los jugadores", self.name.is_some()),
+            ("cosméticos grandes", self.bounds.is_some()),
+            ("objetos de las manos", self.hands.is_some()),
+            (ITEMS, self.items.is_some()),
+            ("tamaño de lo que llevas en la mano", self.held.is_some()),
+            ("marcador bajo los nombres", self.tags.is_some()),
+            ("posturas", self.poses.is_some()),
+            ("ahorro con mucha gente", self.poses.as_ref().is_some_and(|p| p.crowd.is_some())),
+            ("golpes al instante", self.attack.is_some()),
+        ];
+        all.into_iter().filter(|a| !a.1).map(|a| a.0).collect()
     }
 
     /// Lo que falta aquí y sí se encontró otra vez en este mismo juego.
@@ -139,13 +173,18 @@ impl Offsets {
         self.bounds = self.bounds.or(old.bounds);
         self.hands = self.hands.take().or(old.hands);
         self.items = self.items.take().or(old.items);
+        self.held = self.held.take().or(old.held);
         self.tags = self.tags.or(old.tags);
-        self.poses = self.poses.take().or(old.poses);
+        self.attack = self.attack.or(old.attack);
+        match (&mut self.poses, old.poses) {
+            (Some(new), Some(old)) => new.crowd = new.crowd.take().or(old.crowd),
+            (new, old) => *new = new.take().or(old),
+        }
     }
 
     /// Lo guardado si es de esta versión del juego y está todo; si no, lo busca y
-    /// lo guarda.
-    pub fn cached(image: &Image, file: &Path) -> (Self, bool) {
+    /// lo guarda. `alone`: ningún otro LeX ha tocado antes este juego.
+    pub fn cached(image: &Image, file: &Path, alone: bool) -> (Self, bool) {
         let old = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()).filter(|o| o.revision == REVISION && o.stamp == image.stamp);
         if let Some(old) = old.as_ref().filter(|o| o.complete()) {
             return (old.clone(), true);
@@ -153,6 +192,15 @@ impl Offsets {
         let mut new = Self::find(image);
         if let Some(old) = old {
             new.fill(old);
+        }
+        // Otro LeX cargado antes en esta misma partida ya ha cambiado trozos del
+        // juego, y por su forma no se reconocen: en el disco siguen intactos.
+        if !alone
+            && !new.complete()
+            && let Some(bytes) = std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok())
+            && let Some(clean) = Image::from_file(&bytes).filter(|c| c.stamp == image.stamp)
+        {
+            new.fill(Self::find(&clean));
         }
         if let Ok(text) = serde_json::to_vec_pretty(&new) {
             let _ = std::fs::write(file, text);
@@ -285,7 +333,9 @@ fn find_items(image: &Image) -> Option<Items> {
     let (mut bob, mut seed, mut register) = (Vec::new(), None, None);
     for (rva, ins, bytes) in &code[here.saturating_sub(110)..here] {
         let Some(m) = ins.modrm.filter(|_| ins.map == 1 && bytes[0] == 0xF3) else { continue };
-        if ins.opcode == 0x10 && ins.len == 8 && ins.rip.is_some() && is(number(*rva, ins, bytes), 0.1) {
+        // Con otro LeX cargado antes, lo que flotan ya no lo lee del juego: apunta
+        // fuera de él, a lo que puso aquel.
+        if ins.opcode == 0x10 && ins.len == 8 && scan::rip_target(*rva, ins, bytes).is_some_and(|to| to as usize >= image.size || is(number(*rva, ins, bytes), 0.1)) {
             bob.push(*rva);
         }
         // addss xmm0,[objeto+x]: su número al azar.
@@ -307,6 +357,43 @@ fn find_items(image: &Image) -> Option<Items> {
     let shape = code[turn + 1..next].iter().rev().find_map(|(_, ins, bytes)| (ins.map == 0 && ins.opcode == 0x8B && ins.modrm? == 0x8D).then(|| long(ins, bytes))?)? as i32;
     let solid = scan::target(code[next].0, &code[next].1, code[next].2)?;
     Some(Items { call: code[turn].0, register, bob: bob.try_into().ok()?, seed: seed?, place, shape, solid })
+}
+
+/// Tus manos vistas con tus ojos. La derecha descansa en (0,56, -0,52, -0,72), como en
+/// Java: nada más en el juego junta esos tres números.
+fn find_held(image: &Image) -> Option<Held> {
+    // mulps xmm1,[y], entre mulps xmm2,[z] y mulps xmm0,[x].
+    let same = |at: u32| -> Option<f32> {
+        let to = (at + 7).wrapping_add_signed(i32::from_le_bytes(image.bytes(at + 3, 4)?.try_into().ok()?));
+        let v = image.bytes(to, 16)?;
+        v.chunks(4).all(|c| *c == v[..4]).then(|| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+    };
+    let is = |at: u32, op: &[u8], wanted: f32| image.bytes(at, 3) == Some(op) && same(at).is_some_and(|v| (v - wanted).abs() < 1e-4);
+    let sites: Vec<u32> = image.find_code(b"\x0F\x59\x0D").into_iter().filter(|y| is(*y, b"\x0F\x59\x0D", -0.52) && is(y - 7, b"\x0F\x59\x15", -0.72) && is(y + 7, b"\x0F\x59\x05", 0.56)).collect();
+    let [site] = sites[..] else { return None };
+    let f = image.function(site)?;
+    // Dónde guarda las posturas: mov rax,[rax+28h]; mov rsi,[rax+18h]; lea r13,[rsi+40h].
+    if !image.up_to(f.start, (site - f.start) as usize).windows(12).any(|w| w == b"\x48\x8B\x40\x28\x48\x8B\x70\x18\x4C\x8D\x6E\x40") {
+        return None;
+    }
+    let calls = |f: &Range<u32>| -> Vec<(u32, u32)> { image.instructions(f).iter().filter(|c| c.1.is_call_rel()).filter_map(|(at, ins, bytes)| Some((*at, scan::target(*at, ins, bytes)?))).collect() };
+    let ours = calls(&f);
+    // La izquierda: si no sigue los huesos del jugador, lo dibuja él mismo. Es una
+    // pregunta (`test al,al`, `jne`) que se salta justo la llamada siguiente.
+    let left: Vec<[(u32, u32); 2]> = ours.iter().filter_map(|asks| {
+        let after = image.bytes(asks.0 + 5, 5)?;
+        let skip = usize::from(after[0] == 0x90);
+        let end = (after[skip..skip + 3] == [0x84, 0xC0, 0x75]).then(|| asks.0 + 5 + skip as u32 + 4 + u32::from(after[skip + 3]))?;
+        ours.iter().find(|c| c.0 > asks.0 && (c.0 + 5 == end || c.0 + 6 == end)).map(|draws| [*asks, *draws])
+    }).collect();
+    // La derecha lo deja en manos de otra función, que hace esas mismas dos cosas.
+    let mut found = ours.iter().filter(|c| c.0 > site).filter_map(|right| {
+        let inside = calls(&image.function(right.1)?);
+        let has = |to: u32| inside.iter().any(|c| c.1 == to);
+        left.iter().find(|[asks, draws]| has(asks.1) && has(draws.1)).map(|[_, draws]| [right.0, draws.0])
+    });
+    let one = found.next()?;
+    found.next().is_none().then_some(Held { calls: one })
 }
 
 /// Función que ejecuta una consulta de animación: se registra con su nombre y,
@@ -506,6 +593,30 @@ fn find_crowd(image: &Image, menu: u32, last: u32, frame: u32) -> Option<Crowd> 
     Some(Crowd { draw: f.start, list, body: table, pose, before: code[before].0, given, bounds, camera: [eye, more] })
 }
 
+/// Atacar a alguien, en la tabla de cada modo de juego, es `mov r9,r8`,
+/// `mov r8b,1` y un salto a quien lo hace: ahí se prepara el aviso al servidor, que
+/// es del tipo 3 (usar algo sobre una criatura).
+fn find_attack(image: &Image) -> Option<u32> {
+    const JUMP: &[u8] = b"\x41\xB0\x01\xE9";
+    let mut found: Vec<u32> = Vec::new();
+    for at in image.find_code(JUMP) {
+        let before = image.bytes(at.saturating_sub(0x1C), 0x1C)?;
+        if !before.windows(3).any(|w| matches!(w, b"\x4D\x89\xC1" | b"\x4D\x8B\xC8")) {
+            continue;
+        }
+        let end = at + 8;
+        let to = end.wrapping_add_signed(i32::from_le_bytes(image.bytes(end - 4, 4)?.try_into().ok()?));
+        // mov dword [r+8],3
+        let kind = |w: &[u8]| w[0] == 0xC7 && w[1] & 0xF8 == 0x40 && w[2] == 8 && w[3..] == [3, 0, 0, 0];
+        if image.in_text(to) && image.up_to(to, 0x200).windows(7).any(kind) {
+            found.push(to);
+        }
+    }
+    found.dedup();
+    let [one] = found[..] else { return None };
+    Some(one)
+}
+
 /// `query.get_name` responde con la huella que guarda la entidad:
 /// `mov rax,[rdx+entidad]`, `test`, `je`, `mov rcx,[rax+x]`.
 fn find_name(image: &Image) -> Option<u32> {
@@ -538,9 +649,29 @@ mod tests {
         assert!(found.bounds.is_some(), "no se encontró la medida de los modelos");
         assert!(found.hands.is_some(), "no se encontró lo que llevas en las manos");
         assert!(found.items.is_some(), "no se encontró el giro de los objetos del suelo");
+        assert!(found.held.is_some(), "no se encontró lo que llevas en la mano con tus ojos");
         assert!(found.tags.is_some(), "no se encontró lo que va escrito sobre los jugadores");
         assert!(found.poses.is_some(), "no se encontró la postura de las criaturas");
         assert!(found.poses.as_ref().is_some_and(|p| p.crowd.is_some()), "no se encontró cómo se dibuja a muchos de una vez");
+        assert!(found.attack.is_some(), "no se encontró con qué ataca un jugador");
         assert!(found.complete());
+
+        // Como lo deja otro LeX: lo que gira los objetos llama a otro sitio, y lo
+        // que flotan se lee de fuera del juego.
+        let items = found.items.clone().unwrap();
+        let (text, _) = image.section(".text").unwrap();
+        let mut changed = bytes.clone();
+        for at in [items.call + 1, items.bob[0] + 4, items.bob[1] + 4] {
+            let at = (at - text) as usize + image.section(".text").unwrap().1.as_ptr() as usize - bytes.as_ptr() as usize;
+            changed[at..at + 4].copy_from_slice(&0x5000_0000i32.to_le_bytes());
+        }
+        assert_eq!(find_items(&Image::from_file(&changed).unwrap()), Some(items));
+
+        // Lo que falta se completa con lo que haya, también dentro de las posturas.
+        let mut half = found.clone();
+        (half.items, half.poses.as_mut().unwrap().crowd) = (None, None);
+        assert_eq!(half.missing(), [ITEMS, "ahorro con mucha gente"]);
+        half.fill(found.clone());
+        assert_eq!(half, found);
     }
 }

@@ -14,7 +14,8 @@ use crate::info;
 use crate::input::{Input, gameinput};
 
 const FOV: &str = "gfx_field_of_view";
-const VIEW: &str = "game_thirdperson";
+/// Desde dónde te ves: 0 con tus ojos, 1 por detrás, 2 de frente.
+pub const VIEW: &str = "game_thirdperson";
 
 /// Una muesca de la rueda.
 const NOTCH: f32 = 120.0;

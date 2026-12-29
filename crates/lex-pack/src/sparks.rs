@@ -15,7 +15,7 @@
 
 use lex_core::channel::{self, DOLL, ask};
 use lex_cosmetics::catalog::{self, Slot};
-use lex_cosmetics::sparks::{EYES, SHEET, SPOT, When, art::ATLAS};
+use lex_cosmetics::sparks::{EYES, NEAR, SHEET, SPOT, When, art::ATLAS};
 use serde_json::{Map, Value as Json, json};
 
 use crate::build::{Files, Wearing, list, table, text};
@@ -37,35 +37,63 @@ fn doing(when: When) -> usize {
     When::WALKS.iter().position(|w| *w == when).map_or(0, |i| i + 1)
 }
 
-/// Pasa algo: cambia de gemelo y pone el reloj a cero.
-fn pulse(n: usize, test: &str, number: &str) -> String {
+/// Cuántos se ven a la vez cuando vienen seguidos, sin que uno corte a otro: cada uno
+/// sale por su carril.
+const fn lanes(slot: Slot) -> usize {
+    match slot {
+        Slot::Hit => 8,
+        Slot::Kill => 3,
+        _ => 1,
+    }
+}
+
+/// Pasa algo: le toca al carril siguiente (y a su otro gemelo cada vez que se da la
+/// vuelta) y pone el reloj a cero.
+fn pulse(slot: Slot, test: &str, number: &str) -> String {
+    let (n, turns) = (slot.index(), lanes(slot) * 2);
     format!(
         "temp.lex_b = {test}; \
-         variable.lex_fp{n} = temp.lex_b ? 1 - variable.lex_fp{n} : variable.lex_fp{n}; \
+         variable.lex_fp{n} = temp.lex_b ? math.mod(variable.lex_fp{n} + 1, {turns}) : variable.lex_fp{n}; \
          variable.lex_ft{n} = temp.lex_b ? 0 : math.min(variable.lex_ft{n} + query.delta_time, 99); \
-         variable.lex_fc{n} = variable.lex_ft{n} < {FRESH} ? ({number}) * 2 + variable.lex_fp{n} : 0;"
+         variable.lex_fc{n} = variable.lex_ft{n} < {FRESH} ? ({number}) * {turns} + variable.lex_fp{n} : 0;"
     )
 }
 
-/// Dónde ha pasado, contado desde tus ojos y girado con tu cuerpo, que es como
-/// lo quiere el juego. Se calcula al lanzarlo y solo con consultas: ahí no hay
-/// nada nuestro. `front` lo acerca a ti, para que el cuerpo no lo tape.
-fn place(channel: u32, front: f32) -> String {
+/// Dónde ha pasado, contado desde tus ojos como lo quiere el juego: hacia tu
+/// derecha, arriba y atrás, según mira tu cuerpo. En primera persona lo tiene a
+/// cero, en la consulta y también al colocarlo: las dos cosas van a la par. Se
+/// calcula al lanzarlo y solo con consultas: ahí no hay nada nuestro. De un golpe,
+/// también a qué tamaño: tu rival está en tu cara.
+fn place(channel: u32) -> String {
     let [x, y, z] = ["1", "2", "3"].map(|i| ask(channel, &[i]));
     let [kx, ky, kz] = SPOT;
-    let near = if front > 0.0 { format!(" * math.max(1 - {front} / math.max(math.sqrt(variable.lex_ka * variable.lex_ka + variable.lex_kb * variable.lex_kb), 0.5), 0)") } else { String::new() };
+    let size = if channel == channel::HIT { format!(" {NEAR} = {};", ask(channel, &["4"])) } else { String::new() };
     format!(
         "variable.lex_ka = {x}; variable.lex_kb = {z}; \
-         {kx} = (variable.lex_kb * math.cos(query.body_y_rotation) - variable.lex_ka * math.sin(query.body_y_rotation)){near}; \
+         {kx} = 0 - variable.lex_ka * math.cos(query.body_y_rotation) - variable.lex_kb * math.sin(query.body_y_rotation); \
          {ky} = {y}; \
-         {kz} = (0 - variable.lex_ka * math.cos(query.body_y_rotation) - variable.lex_kb * math.sin(query.body_y_rotation)){near};"
+         {kz} = variable.lex_ka * math.sin(query.body_y_rotation) - variable.lex_kb * math.cos(query.body_y_rotation);{size}"
     )
 }
+/// Tu muerte: con tus ojos, delante de donde miras; desde fuera, donde estás. Con tus
+/// ojos el giro del cuerpo unas veces es cero y otras no: se cuenta desde el que haya.
+fn here(inside: bool) -> String {
+    let [kx, ky, kz] = SPOT;
+    if !inside {
+        return format!("{kx} = 0; {ky} = {}; {kz} = 0;", -EYES);
+    }
+    let yaw = ask(channel::KILL, &["5"]);
+    format!("variable.lex_ka = {yaw} - query.body_y_rotation; {kx} = {AHEAD} * math.sin(variable.lex_ka); {ky} = {}; {kz} = 0 - {AHEAD} * math.cos(variable.lex_ka);", -EYES)
+}
+/// A cuántos bloques.
+const AHEAD: f32 = 2.6;
 
-/// Un controlador que lanza lo suyo cada vez que pasa. Para lanzar algo siempre
-/// tiene que tocar (`lex_fx`): en un muñeco de la interfaz cerraría el juego.
-fn once(n: usize, cases: &[Case]) -> Json {
-    let go = |side: usize| cases.iter().map(move |c| c.number * 2 + side).map(|m| json!({ format!("s{m}"): format!("variable.lex_fx && variable.lex_fc{n} == {m}") }));
+/// Un carril: lanza lo suyo cada vez que le toca. Para lanzar algo siempre tiene que
+/// tocar (`lex_fx`): en un muñeco de la interfaz cerraría el juego.
+fn once(slot: Slot, lane: usize, cases: &[Case]) -> Json {
+    let (n, all) = (slot.index(), lanes(slot));
+    let name = |c: &Case, side: usize| c.number * all * 2 + side * all + lane;
+    let go = |side: usize| cases.iter().map(move |c| name(c, side)).map(|m| json!({ format!("s{m}"): format!("variable.lex_fx && variable.lex_fc{n} == {m}") }));
     let mut states = Map::new();
     states.insert("off".into(), json!({ "transitions": go(0).chain(go(1)).collect::<Vec<_>>() }));
     for c in cases {
@@ -73,7 +101,7 @@ fn once(n: usize, cases: &[Case]) -> Json {
             // De vuelta cuando ya ha acabado, para no cortarlo.
             let mut out: Vec<Json> = go(1 - side).collect();
             out.push(json!({ "off": format!("variable.lex_ft{n} > {:.1}", c.lasts + 1.0) }));
-            states.insert(format!("s{}", c.number * 2 + side), json!({ "particle_effects": c.effects, "transitions": out }));
+            states.insert(format!("s{}", name(c, side)), json!({ "particle_effects": c.effects, "transitions": out }));
         }
     }
     json!({ "initial_state": "off", "states": states })
@@ -116,25 +144,25 @@ pub fn add(files: &mut Files, d: &mut Json, wearing: &Wearing) {
             walk.push(Case { number: doing(when) * 100 + i + 1, effects: launch(Slot::Trail, when, i, None), lasts: 0.0 });
         }
     }
-    let mut cases = |slot: Slot, when: When, from: usize, script: &dyn Fn(f32) -> Option<String>| -> Vec<Case> {
+    let mut cases = |slot: Slot, when: When, from: usize, script: Option<&str>| -> Vec<Case> {
         let all = catalog::of(slot);
         let case = |i: usize| {
             let spark = all[i].spark()?;
-            Some(Case { number: from + i + 1, effects: launch(slot, when, i, script(spark.front).as_deref()), lasts: spark.lasts })
+            Some(Case { number: from + i + 1, effects: launch(slot, when, i, script), lasts: spark.lasts })
         };
         (0..all.len()).filter_map(case).filter(|c| !c.effects.is_empty()).collect()
     };
-    let leaps = cases(Slot::Trail, When::Leap, 0, &|_| None);
-    let hits = cases(Slot::Hit, When::Once, 0, &|front| Some(place(channel::HIT, front)));
-    let kills = cases(Slot::Kill, When::Once, 0, &|front| Some(place(channel::KILL, front)));
-    // Tu muerte: con tus ojos se ve delante de ti; desde fuera, donde estás.
-    let [kx, ky, kz] = SPOT;
-    let here = |ahead: f32| Some(format!("{kx} = {ahead}; {ky} = {}; {kz} = 0;", -EYES));
-    let mut deaths = cases(Slot::Death, When::Once, 0, &|_| here(2.6));
-    deaths.extend(cases(Slot::Death, When::Once, deaths.len(), &|_| here(0.0)));
+    let leaps = cases(Slot::Trail, When::Leap, 0, None);
+    let hits = cases(Slot::Hit, When::Once, 0, Some(&place(channel::HIT)));
+    let kills = cases(Slot::Kill, When::Once, 0, Some(&place(channel::KILL)));
+    let mut deaths = cases(Slot::Death, When::Once, 0, Some(&here(true)));
+    deaths.extend(cases(Slot::Death, When::Once, deaths.len(), Some(&here(false))));
     walk.retain(|c| !c.effects.is_empty());
 
-    let controllers = [("walk", while_doing(&walk)), ("leap", once(trail, &leaps)), ("hit", once(hit, &hits)), ("kill", once(kill, &kills)), ("death", once(death, &deaths))];
+    let mut controllers = vec![("walk".to_string(), while_doing(&walk))];
+    for (name, slot, cases) in [("leap", Slot::Trail, &leaps), ("hit", Slot::Hit, &hits), ("kill", Slot::Kill, &kills), ("death", Slot::Death, &deaths)] {
+        controllers.extend((0..lanes(slot)).map(|lane| (format!("{name}{lane}"), once(slot, lane, cases))));
+    }
     let names: Vec<String> = controllers.iter().map(|c| format!("lex_f_{}", c.0)).collect();
     let mut all = Map::new();
     all.insert("controller.animation.lex.fx".into(), json!({ "initial_state": "on", "states": { "on": { "animations": names } } }));
@@ -158,23 +186,26 @@ pub fn add(files: &mut Files, d: &mut Json, wearing: &Wearing) {
     // Lo que cuenta el cliente: la primera vez solo se apunta por dónde va.
     let counted = |n: usize, channel: u32, which: &str| format!("temp.lex_a = {}; temp.lex_c = variable.lex_fn{n} >= 0 && temp.lex_a > 0 && temp.lex_a != variable.lex_fn{n}; variable.lex_fn{n} = temp.lex_a;", ask(channel, &[which]));
     frame.extend([
-        pulse(trail, &format!("variable.lex_n < 0.5 && variable.lex_ft{trail} > 0.1 && (variable.lex_tj == 0 || (variable.lex_tl == 0 && variable.lex_fa > 0.15))"), &format!("variable.lex_i{trail}")),
+        pulse(Slot::Trail, &format!("variable.lex_n < 0.5 && variable.lex_ft{trail} > 0.1 && (variable.lex_tj == 0 || (variable.lex_tl == 0 && variable.lex_fa > 0.15))"), &format!("variable.lex_i{trail}")),
         "variable.lex_fa = (query.is_on_ground || query.is_riding) ? 0 : math.min(variable.lex_fa + query.delta_time, 9);".into(),
+        // Nadando con tus ojos la estela saldría delante de ellos: solo desde fuera.
         format!(
-            "variable.lex_fw = (variable.lex_i{trail} == 0 || !query.is_alive || query.is_invisible) ? 0 : variable.lex_i{trail} + (variable.lex_n > 0.5 ? {} : (variable.lex_fa > 0.08 ? {} : ((variable.lex_v > 0.11 && !query.is_sneaking) ? {} : {})));",
+            "variable.lex_fw = (variable.lex_i{trail} == 0 || !query.is_alive || query.is_invisible || (variable.lex_n > 0.5 && (variable.is_first_person ?? 0))) ? 0 : \
+             variable.lex_i{trail} + (variable.lex_n > 0.5 ? {} : (variable.lex_fa > 0.08 ? {} : (query.is_sneaking ? {} : (variable.lex_v > 0.11 ? {} : {}))));",
             code(When::Swim),
             code(When::Air),
+            code(When::Low),
             code(When::Run),
             code(When::Still)
         ),
         counted(hit, channel::HIT, "0"),
-        pulse(hit, "temp.lex_c", &format!("variable.lex_i{hit}")),
+        pulse(Slot::Hit, "temp.lex_c", &format!("variable.lex_i{hit}")),
         counted(kill, channel::KILL, "0"),
-        pulse(kill, "temp.lex_c", &format!("variable.lex_i{kill}")),
+        pulse(Slot::Kill, "temp.lex_c", &format!("variable.lex_i{kill}")),
         // La tuya la sabe el juego, o el cliente donde nadie se muere de verdad.
         counted(death, channel::KILL, "4"),
         pulse(
-            death,
+            Slot::Death,
             &format!("(temp.lex_c || (variable.lex_fl && !query.is_alive)) && variable.lex_ft{death} > 1.5"),
             &format!("variable.lex_i{death} == 0 ? 0 : variable.lex_i{death} + ((variable.is_first_person ?? 0) ? 0 : {})", catalog::of(Slot::Death).len()),
         ),
@@ -357,8 +388,17 @@ mod tests {
             toy.set("query.is_on_ground", 1.0);
             toy.set("query.vertical_speed", 0.0);
             assert_eq!(toy.run(0.5).into_iter().collect::<BTreeSet<_>>(), [leap, run].concat().into_iter().collect());
+            toy.set("query.is_sneaking", 1.0);
+            assert_eq!(toy.run(0.5), of(Slot::Trail, id, When::Low));
+            toy.set("query.is_sneaking", 0.0);
+            toy.run(0.2);
             toy.set("query.is_swimming", 1.0);
             toy.set("query.is_on_ground", 0.0);
+            assert_eq!(toy.run(1.0), swim);
+            // Con tus ojos la tendrías en la cara.
+            toy.set("variable.is_first_person", 1.0);
+            assert!(toy.run(1.0).is_empty());
+            toy.set("variable.is_first_person", 0.0);
             assert_eq!(toy.run(1.0), swim);
             toy.set("query.is_swimming", 0.0);
             toy.set("query.is_on_ground", 1.0);
@@ -398,6 +438,33 @@ mod tests {
         }
     }
 
+    /// Pegando sin parar salen todos, y ninguno corta al anterior antes de tiempo.
+    #[test]
+    fn a_flurry_of_hits_is_seen_whole() {
+        for item in 0..catalog::of(Slot::Hit).len() {
+            let id = catalog::of(Slot::Hit)[item].id;
+            let mut toy = Toy::new();
+            toy.answer(channel::HIT, &["0"], 1.0);
+            toy.wear(Slot::Hit, id);
+            toy.run(1.0);
+            let first = toy.machines.iter().position(|(_, m)| m.keys().any(|s| *s == format!("s{}", (item + 1) * lanes(Slot::Hit) * 2)) && m.len() == catalog::of(Slot::Hit).len() * 2 + 1).unwrap();
+            let states = |toy: &Toy| toy.machines[first..first + lanes(Slot::Hit)].iter().map(|m| m.0.clone()).collect::<Vec<_>>();
+            let mut since = vec![0.0f32; lanes(Slot::Hit)];
+            let mut before = states(&toy);
+            for n in 0..40 {
+                toy.answer(channel::HIT, &["0"], 2.0 + n as f32);
+                assert_eq!(toy.run(0.1), of(Slot::Hit, id, When::Once), "{id}: el {n}");
+                let now = states(&toy);
+                let changed: Vec<usize> = (0..now.len()).filter(|i| now[*i] != before[*i]).collect();
+                assert_eq!(changed.len(), 1, "{id}: {changed:?}");
+                since.iter_mut().for_each(|t| *t += 0.1);
+                assert!(n < now.len() || since[changed[0]] > 0.75, "{id}: cortado a los {}", since[changed[0]]);
+                since[changed[0]] = 0.0;
+                before = now;
+            }
+        }
+    }
+
     #[test]
     fn your_death_is_seen_from_inside_and_from_outside() {
         let mut toy = Toy::new();
@@ -408,7 +475,7 @@ mod tests {
             toy.set("variable.is_first_person", first);
             if fake { toy.answer(channel::KILL, &["4"], 1.0) } else { toy.set("query.is_alive", 0.0) }
             assert_eq!(toy.run(3.0), of(Slot::Death, "death-reaper", When::Once));
-            let state = &toy.machines[4].0;
+            let state = &toy.machines.last().unwrap().0;
             let n = catalog::find(Slot::Death, "death-reaper").unwrap() + 1 + if first > 0.0 { 0 } else { catalog::of(Slot::Death).len() };
             assert!([n * 2, n * 2 + 1].map(|m| format!("s{m}")).contains(state), "{state}");
             toy.set("query.is_alive", 1.0);
@@ -432,22 +499,36 @@ mod tests {
         }
     }
 
-    /// El sitio se cuenta desde ti y girado contigo.
+    /// Tu muerte, con tus ojos, sale delante de donde miras.
+    #[test]
+    fn your_death_is_in_front_of_you() {
+        for (yaw, body, want) in [(0.0, 0.0, [0.0, -AHEAD]), (90.0, 0.0, [AHEAD, 0.0]), (180.0, 0.0, [0.0, AHEAD]), (40.0, 40.0, [0.0, -AHEAD]), (-130.0, -130.0, [0.0, -AHEAD])] {
+            let (mut names, mut values) = (Names::default(), Values::default());
+            let s = Script::new(&here(true), &mut names).unwrap();
+            values.set(names.place(&ask(channel::KILL, &["5"]).replace(' ', "")), yaw);
+            values.set(names.place("query.body_y_rotation"), body);
+            s.run(&mut values);
+            let got = SPOT.map(|n| values.get(names.place(n)).unwrap());
+            assert!((got[0] - want[0]).abs() < 1e-3 && got[1] == -EYES && (got[2] - want[1]).abs() < 1e-3, "{yaw}: {got:?}");
+        }
+    }
+
+    /// El sitio se cuenta desde ti y girado contigo: a la derecha y hacia atrás.
     #[test]
     fn the_spot_turns_with_you() {
-        for (yaw, [x, y, z], want) in [(0.0, [0.0, -1.6, 3.0], [3.0, 0.0]), (90.0, [-3.0, -1.6, 0.0], [3.0, 0.0]), (0.0, [-2.0, 0.5, 0.0], [0.0, 2.0]), (180.0, [2.0, 0.5, -4.0], [4.0, 2.0])] {
-            for front in [0.0, 0.45] {
+        for (yaw, [x, y, z], want) in [(0.0, [0.0, -1.6, 3.0], [0.0, -3.0]), (90.0, [-3.0, -1.6, 0.0], [0.0, -3.0]), (0.0, [-2.0, 0.5, 0.0], [2.0, 0.0]), (180.0, [2.0, 0.5, -4.0], [2.0, -4.0])] {
+            for (channel, size) in [(channel::HIT, Some(0.4)), (channel::KILL, None)] {
                 let (mut names, mut values) = (Names::default(), Values::default());
-                let s = Script::new(&place(channel::HIT, front), &mut names).unwrap();
-                for (i, v) in [x, y, z].into_iter().enumerate() {
-                    values.set(names.place(&ask(channel::HIT, &[&(i + 1).to_string()]).replace(' ', "")), v);
+                let s = Script::new(&place(channel), &mut names).unwrap();
+                for (i, v) in [x, y, z, 0.4].into_iter().enumerate() {
+                    values.set(names.place(&ask(channel, &[&(i + 1).to_string()]).replace(' ', "")), v);
                 }
                 values.set(names.place("query.body_y_rotation"), yaw);
                 s.run(&mut values);
                 let got = SPOT.map(|n| values.get(names.place(n)).unwrap());
-                let far = f32::hypot(x, z);
-                let k = (far - front) / far;
-                assert!((got[0] - want[0] * k).abs() < 1e-3 && (got[1] - y).abs() < 1e-3 && (got[2] - want[1] * k).abs() < 1e-3, "{yaw}: {got:?}");
+                assert!((got[0] - want[0]).abs() < 1e-3 && (got[1] - y).abs() < 1e-3 && (got[2] - want[1]).abs() < 1e-3, "{yaw}: {got:?}");
+                // De un golpe se dice además el tamaño.
+                assert_eq!(values.get(names.place(NEAR)), size);
             }
         }
     }

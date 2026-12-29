@@ -1,8 +1,7 @@
 //! Los efectos de poción que llevas y lo que les queda.
 //!
-//! El juego guarda lo de cada criatura en tablas, una por clase de dato, y llega
-//! a cada una por la huella del nombre de esa clase, que es la misma en todas las
-//! versiones. Aquí solo se lee, y con cuidado: si algo no cuadra, no se enseña.
+//! Salen de lo que el juego guarda de tu jugador ([`super::parts`]): si algo no
+//! cuadra, no se enseñan.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -10,18 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use lex_ui::hud::Effect;
 
 use super::memory::{read, read_into};
+use super::parts::{Kind, Who};
 use crate::info;
 
-/// FNV-1a, que es la que usa el juego.
-const fn print_of(name: &str) -> u32 {
-    let (bytes, mut hash, mut i) = (name.as_bytes(), 0x811C_9DC5u32, 0);
-    while i < bytes.len() {
-        hash = (hash ^ bytes[i] as u32).wrapping_mul(0x0100_0193);
-        i += 1;
-    }
-    hash
-}
-const EFFECTS: u32 = print_of("MobEffectsComponent");
+static EFFECTS: Kind = Kind::new("MobEffectsComponent", 24);
 
 /// Lo que ocupa cada efecto. Van en una lista, cada uno en el sitio de su número.
 const ONE: usize = 0xA8;
@@ -37,40 +28,9 @@ pub fn now() -> Vec<Effect> {
     NOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Dónde está el dato de esa clase que tiene una criatura, si lo tiene.
-/// `owner`: la tabla de tablas y el número con el que está apuntada en ellas.
-fn part_of([owner, who]: [usize; 2], kind: u32, size: usize) -> Option<usize> {
-    let who = who as u32;
-    // La tabla de tablas: por la huella se llega a un hueco y, de ahí, de una en
-    // otra hasta dar con ella.
-    let [first, end] = read::<[usize; 2]>(owner + 0x48)?;
-    let holes = end.checked_sub(first)? / 8;
-    let [nodes, end] = read::<[usize; 2]>(owner + 0x68)?;
-    let all = end.checked_sub(nodes)? / 32;
-    (holes.is_power_of_two() && holes <= 1 << 20 && all <= 1 << 20).then_some(())?;
-    let mut next = read::<usize>(first + (kind as usize & (holes - 1)) * 8)?;
-    let table = (0..256).find_map(|_| {
-        let [after, key, table, _] = read::<[usize; 4]>(nodes + (next < all).then_some(next)? * 32)?;
-        next = after;
-        (key as u32 == kind).then_some(table)
-    })?;
-    // En la suya, qué puesto le toca a esta criatura. Los números se reparten otra
-    // vez cuando una desaparece: la parte de arriba dice si es la misma.
-    let (place, turn) = (who & 0x3_FFFF, who & !0x3_FFFF);
-    let [pages, end] = read::<[usize; 2]>(table + 8)?;
-    let page = (place >> 11) as usize;
-    (page < end.checked_sub(pages)? / 8).then_some(())?;
-    let found = read::<u32>(read::<usize>(pages + page * 8)? + (place & 0x7FF) as usize * 4)?;
-    let at = (found ^ turn) as usize;
-    (at < 0x3_FFFF).then_some(())?;
-    let page = read::<usize>(read::<usize>(table + 0x50)? + (at >> 7) * 8)?;
-    Some(page + (at & 0x7F) * size)
-}
-
 /// Los que hay puestos: número, nivel y segundos.
-fn look(actor: usize) -> Option<Vec<(u8, u8, Option<f32>)>> {
-    let owner = read::<[usize; 2]>(actor + 0x10)?;
-    let [first, end] = read::<[usize; 2]>(part_of(owner, EFFECTS, 24)?)?;
+fn look(kind: &Kind, actor: usize) -> Option<Vec<(u8, u8, Option<f32>)>> {
+    let [first, end] = read::<[usize; 2]>(kind.of(Who::of(actor)?)?)?;
     let bytes = end.checked_sub(first)?;
     if bytes == 0 {
         return Some(Vec::new());
@@ -106,7 +66,7 @@ pub fn see(actor: usize) {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
-    let found = look(actor);
+    let found = look(&EFFECTS, actor);
     if found.is_some() && !SAID.swap(true, Ordering::Relaxed) {
         info!("efectos de poción: listos");
     }
@@ -117,12 +77,11 @@ pub fn see(actor: usize) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::parts::tests::Fake;
     use super::*;
 
-    /// Un juego de mentira, con las tablas como las tiene el de verdad.
     #[test]
     fn it_reads_the_effects_of_a_creature() {
-        assert_eq!(EFFECTS, 0xE6A1_B550);
         let mut list = vec![0u8; ONE * 39];
         let mut put = |kind: usize, ticks: i32, level: i32| {
             for (at, v) in [(0, kind as i32), (4, ticks), (0x20, level)] {
@@ -132,33 +91,14 @@ mod tests {
         put(1, 1840, 1);
         put(16, -1, 0);
         put(5, 160, 0);
-        let held = [list.as_ptr() as usize, list.as_ptr() as usize + list.len(), 0];
-        // Está en la segunda página, en el puesto 130: 1 · 128 + 2.
-        let mut data = vec![0usize; 128 * 3];
-        data[2 * 3..][..3].copy_from_slice(&held);
-        let data = [0usize, data.as_ptr() as usize];
-        // Su número: el 2053, y es la tercera que lo usa.
-        let who = 3u32 << 18 | 2053;
-        let mut sparse = vec![u32::MAX; 2048];
-        sparse[5] = 3 << 18 | 130;
-        let sparse = [0usize, sparse.as_ptr() as usize];
-        let mut table = [0usize; 12];
-        (table[1], table[2], table[10]) = (sparse.as_ptr() as usize, sparse.as_ptr() as usize + 16, data.as_ptr() as usize);
-        // En el mismo hueco hay otra clase delante.
-        let hole = EFFECTS as usize & 3;
-        let mut holes = [usize::MAX; 4];
-        holes[hole] = 0;
-        let nodes = [[1usize, 77, 0, 0], [usize::MAX, 0xFFFF_0000_0000_0000 | EFFECTS as usize, table.as_ptr() as usize, 0]];
-        let mut owner = [0usize; 15];
-        (owner[9], owner[10]) = (holes.as_ptr() as usize, holes.as_ptr() as usize + 32);
-        (owner[13], owner[14]) = (nodes.as_ptr() as usize, nodes.as_ptr() as usize + 64);
-        let actor = |who: u32| [0usize, 0, owner.as_ptr() as usize, who as usize];
-        let me = actor(who);
-        assert_eq!(look(me.as_ptr() as usize), Some(vec![(1, 1, Some(92.0)), (5, 0, Some(8.0)), (16, 0, None)]));
-        // Otra que no tiene, o que ya no es la misma.
-        assert_eq!(look(actor(3 << 18 | 7).as_ptr() as usize), None);
-        assert_eq!(look(actor(4 << 18 | 2053).as_ptr() as usize), None);
-        assert_eq!(look([0usize; 4].as_ptr() as usize), None);
+        let kind = Kind::new("MobEffectsComponent", 24);
+        let first = list.as_ptr() as usize;
+        let game = Fake::new(&kind, &[first, first + list.len(), 0]);
+        assert_eq!(look(&kind, game.actor()), Some(vec![(1, 1, Some(92.0)), (5, 0, Some(8.0)), (16, 0, None)]));
+        // Sin ninguno, y sin nada que mirar.
+        let none = Kind::new("MobEffectsComponent", 24);
+        assert_eq!(look(&none, Fake::new(&none, &[first, first, 0]).actor()), Some(vec![]));
+        assert_eq!(look(&none, 0), None);
         drop(list);
     }
 

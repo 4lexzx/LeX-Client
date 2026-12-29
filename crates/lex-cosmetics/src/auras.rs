@@ -92,9 +92,11 @@ pub fn each_frame() -> Vec<String> {
     }
     out.extend([
         "variable.lex_mk = (query.is_sneaking && !query.is_sleeping && !query.is_swimming) ? 1 : 0;".to_string(),
-        "variable.lex_mx = query.camera_rotation(0);".to_string(),
-        "variable.lex_my = math.mod(query.camera_rotation(1) - query.body_y_rotation + 900, 360) - 180;".to_string(),
-        "variable.lex_mh = query.hurt_time > 8 ? 1 : variable.lex_mh * (1 - math.min(variable.lex_dt * 2.6, 1));".to_string(),
+        // Hacia donde miras, que en F5 es también donde está la cámara: detrás o
+        // delante, lo que es plano se ve igual.
+        "variable.lex_mx = query.target_x_rotation;".to_string(),
+        "variable.lex_my = query.target_y_rotation;".to_string(),
+        "variable.lex_mh = variable.lex_hu > 8 ? 1 : variable.lex_mh * (1 - math.min(variable.lex_dt * 2.6, 1));".to_string(),
         follow("mb", "math.max(math.max(variable.lex_ja, variable.lex_la), variable.lex_mh)", 18.0),
         // Lo suyo: de pie cada diez segundos y en marcha cada quince. En el aire,
         // agachado o nadando, espera.

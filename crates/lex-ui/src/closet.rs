@@ -311,6 +311,8 @@ fn best_view(slot: Slot) -> f32 {
 pub struct Closet {
     pub slot: Slot,
     pub act: Act,
+    /// Qué alas se ven: todas, las grandes o las pequeñas.
+    pub size: usize,
     turn: Turn,
     doll: Doll,
     peek: Option<Bench<(Spot, [usize; 2]), (Spot, ColorImage)>>,
@@ -323,6 +325,7 @@ impl Default for Closet {
         Closet {
             slot: Slot::Cape,
             act: Act::Still,
+            size: 0,
             turn: Turn::new(best_view(Slot::Cape)),
             doll: Doll::default(),
             peek: None,
@@ -418,11 +421,20 @@ impl Closet {
 
     fn cards(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, search: &str, r: Rect) -> Option<(Slot, Option<usize>)> {
         let wanted = normal(search.trim());
+        // Las alas, también por tamaño.
+        let (sized, mut r) = (self.slot == Slot::Wings && wanted.is_empty(), r);
+        if sized {
+            let bar = Rect::from_min_size(r.min, vec2((r.width() - 14.0).min(330.0), 32.0));
+            self.sizes(ui, kit, bar);
+            r.min.y += 32.0 + GAP;
+        }
+        let shown = if sized { self.size } else { 0 };
+        let fits = |i: &catalog::Item| if wanted.is_empty() { shown == 0 || i.small() == (shown == 2) } else { normal(i.name).contains(&wanted) };
         // Al buscar se mira en todos los tipos.
         let groups: Vec<(Slot, Vec<usize>)> = Slot::ALL
             .into_iter()
             .filter(|s| !wanted.is_empty() || *s == self.slot)
-            .map(|s| (s, catalog::of(s).iter().enumerate().filter(|(_, i)| wanted.is_empty() || normal(i.name).contains(&wanted)).map(|(i, _)| i).collect()))
+            .map(|s| (s, catalog::of(s).iter().enumerate().filter(|(_, i)| fits(i)).map(|(i, _)| i).collect()))
             .filter(|(_, l): &(Slot, Vec<usize>)| !l.is_empty())
             .collect();
         if groups.is_empty() {
@@ -437,7 +449,7 @@ impl Closet {
         let mut hovered = None;
         let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(r.min, pos2(r.right() + 4.0, r.bottom()))).id_salt("cuadro-cosmeticos"));
         // Cada tipo recuerda por dónde ibas.
-        ScrollArea::vertical().auto_shrink(false).id_salt(("cosmeticos", self.slot, wanted.is_empty())).show(&mut child, |ui| {
+        ScrollArea::vertical().auto_shrink(false).id_salt(("cosmeticos", self.slot, wanted.is_empty(), shown)).show(&mut child, |ui| {
             for (slot, list) in &groups {
                 let head = if wanted.is_empty() { 1.0 } else { 30.0 };
                 let rows = list.len().div_ceil(columns as usize) as f32;
@@ -480,6 +492,27 @@ impl Closet {
         let fade = Rect::from_min_max(pos2(r.left() - 2.0, r.bottom() - 30.0), pos2(r.right() - 10.0, r.bottom()));
         kit::gradient(ui.painter(), fade, [clear, clear, kit::BACK, kit::BACK]);
         out
+    }
+
+    fn sizes(&mut self, ui: &mut Ui, kit: &mut Kit, r: Rect) {
+        const NAMES: [&str; 3] = ["Todas", "Grandes", "Pequeñas"];
+        let r = kit::snap(ui, r);
+        let w = r.width() / NAMES.len() as f32;
+        ui.painter().rect(r, 10.0, Color32::from_black_alpha(70), Stroke::new(kit::line(ui, 1.0), HAIR), StrokeKind::Inside);
+        for (i, name) in NAMES.into_iter().enumerate() {
+            let b = Rect::from_min_size(r.min + vec2(i as f32 * w, 0.0), vec2(w, r.height()));
+            let id = ui.scope_id().with(("talla", i));
+            let response = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let on = self.size == i;
+            let hot = kit.hover(ui, id, response.hovered());
+            let lit = kit.ease(ui, id.with("elegida"), on, 0.14);
+            let p = ui.painter();
+            p.rect_filled(b.shrink(3.0), 8.0, Color32::from_white_alpha((12.0 * hot + 26.0 * lit) as u8));
+            text(p, b.center(), Align2::CENTER_CENTER, name, if on { strong(12.5) } else { plain(12.5) }, mix(mix(DIM, WHITE, hot), WHITE, lit));
+            if response.clicked() {
+                self.size = i;
+            }
+        }
     }
 
     /// Una tarjeta: clic para ponérselo o quitárselo.

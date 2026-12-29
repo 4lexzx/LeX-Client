@@ -10,6 +10,8 @@ use crate::formula::{M, life, sin, var};
 use crate::model::{ACROSS, Bone, Model, Paint, Rgba, Spot, V3};
 use crate::paint::*;
 
+mod small;
+
 /// Píxeles por unidad: el grano de los modelos buenos de Minecraft.
 pub const DENSITY: f32 = 3.0;
 
@@ -115,6 +117,10 @@ pub(crate) enum Skin {
     Stars,
     /// Solo jirones.
     Rags,
+    /// Ninguna: solo los huesos.
+    Bare,
+    /// Cristal negro con el contorno y los huesos encendidos, de todos los colores.
+    Neon,
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +145,9 @@ struct Frame {
     root: P2,
     /// Púas del dedo de fuera: en qué nudillo y cuánto miden.
     spikes: &'static [(usize, f32)],
+    /// Lo grande que es, y cuánto se mete la piel entre dedo y dedo.
+    size: f32,
+    dip: f32,
 }
 
 /// Recogida en media luna: ancha, con la muñeca a la altura de la cara y la
@@ -155,6 +164,8 @@ const DRAGON: Frame = Frame {
     fan: [40.0, 23.0, 8.0],
     root: [0.6, -2.4],
     spikes: &[(2, 2.6), (4, 2.3), (6, 1.9)],
+    size: 1.0,
+    dip: 0.3,
 };
 /// Abierta hacia los lados, con los dedos separados.
 const DEMON: Frame = Frame {
@@ -169,6 +180,8 @@ const DEMON: Frame = Frame {
     fan: [26.0, 15.0, 6.0],
     root: [0.6, -5.0],
     spikes: &[(3, 1.7), (6, 1.4)],
+    size: 1.0,
+    dip: 0.3,
 };
 
 fn membrane_wing(f: &'static Frame, h: Hide, moves: &Moves) -> Model {
@@ -176,30 +189,30 @@ fn membrane_wing(f: &'static Frame, h: Hide, moves: &Moves) -> Model {
         let w = moves(k);
         let plane = Plane { at: blade_bone(k), side: k };
         let name = |n: &str| format!("lexAla{n}{side}");
-        let bone = Shade::new(h.bone).paint();
-        let claw = Shade::new(h.claw).base(0.62).paint();
+        let (bone, claw) = if matches!(h.look, Skin::Neon) { (tube(), tube()) } else { (Shade::new(h.bone).paint(), Shade::new(h.claw).base(0.62).paint()) };
         let g = h.thick;
+        let small = |p: P2| p.map(|v| v * f.size);
 
         let b = shoulder(m, k, &name("Hombro"), plane.at, &w);
-        plane.chain(b, &curve(&[[-0.6, -1.2], lerp([0.0, 0.0], f.elbow, 0.4), f.elbow], 3), [3.0 * g, 2.5 * g], [2.8 * g, 2.4 * g], 0.0, &bone);
+        plane.chain(b, &curve(&[small([-0.6, -1.2]), lerp([0.0, 0.0], f.elbow, 0.4), f.elbow], 3), [3.0 * g, 2.5 * g], [2.8 * g, 2.4 * g], 0.0, &bone);
         // Del cuerpo al dedo de dentro; por debajo de él sobra piel, para que al
         // abrir no se vea un hueco.
         let inner = curve(f.fingers[2], 10);
         let spare = swung(&inner, f.wrist, 24.0, 0.86);
         let mut rim = sag(spare[9], inner[9], f.wrist, 0.1, 3);
         rim.extend(sag(inner[9], f.root, f.wrist, 0.22, 6));
-        let mut shape = vec![f.root, [0.0, 0.4], lerp([0.0, 0.0], f.elbow, 0.4), f.elbow, f.wrist];
+        let mut shape = vec![f.root, small([0.0, 0.4]), lerp([0.0, 0.0], f.elbow, 0.4), f.elbow, f.wrist];
         shape.extend(&spare[1..10]);
         shape.extend(&rim);
-        skin(&plane, b, h, shape, vec![vec![[0.0, 0.4], f.elbow, f.wrist], inner], rim, -0.16, 7);
+        skin_at(&plane, b, h, shape, vec![vec![small([0.0, 0.4]), f.elbow, f.wrist], inner], rim, -0.16 * f.size, 7, f.size);
 
         let b = elbow(m, k, &name("Codo"), &name("Hombro"), plane.point(f.elbow), &w);
-        plane.chain(b, &curve(&[f.elbow, add(lerp(f.elbow, f.wrist, 0.5), [0.5, -0.6]), f.wrist], 3), [2.6 * g, 2.3 * g], [2.5 * g, 2.2 * g], 0.0, &bone);
+        plane.chain(b, &curve(&[f.elbow, add(lerp(f.elbow, f.wrist, 0.5), small([0.5, -0.6])), f.wrist], 3), [2.6 * g, 2.3 * g], [2.5 * g, 2.2 * g], 0.0, &bone);
         // Nudillo y garra.
-        plane.bar(b, add(f.wrist, [-1.2, -0.6]), add(f.wrist, [1.1, 0.6]), 2.9 * g, 2.7 * g, 0.0, 0.2, &bone);
+        plane.bar(b, add(f.wrist, small([-1.2, -0.6])), add(f.wrist, small([1.1, 0.6])), 2.9 * g, 2.7 * g, 0.0, 0.2, &bone);
         let thumb = curve(f.thumb, 5);
         plane.chain(b, &thumb[..4], [2.0 * g, 1.3 * g], [2.0 * g, 1.2 * g], 0.0, &bone);
-        plane.chain(b, &thumb[3..], [1.1 * g, 0.6], [1.0 * g, 0.6], 0.0, &claw);
+        plane.chain(b, &thumb[3..], [1.1 * g, 0.6 * f.size.max(0.6)], [1.0 * g, 0.6 * f.size.max(0.6)], 0.0, &claw);
 
         for (i, points) in f.fingers.into_iter().enumerate() {
             let line = curve(points, [9, 7, 6][i]);
@@ -207,7 +220,7 @@ fn membrane_wing(f: &'static Frame, h: Hide, moves: &Moves) -> Model {
             let to = Place { angle: -110.0, fan: f.fan[i], shut: 0.0, soft: 0.9 - i as f32 * 0.2, aimed: false };
             let b = piece(m, &name(&format!("Dedo{i}")), &name("Codo"), plane.point(f.wrist), Piece { i, n: 3, k }, to, &w).turn([0.0, -k * [5.0, 0.0, -5.0][i], 0.0]);
             let (wide, d) = ([[2.3, 1.1], [1.8, 0.9], [1.5, 0.8]][i].map(|v| v * g), [[2.2, 1.1], [1.7, 0.9], [1.4, 0.8]][i].map(|v| v * g));
-            let z = i as f32 * 0.12;
+            let z = i as f32 * 0.12 * f.size;
             plane.chain(b, &line[..n - 1], wide, d, z, &bone);
             plane.bar(b, line[n - 2], line[n - 1], wide[1] * 0.75, d[1] * 0.75, z, 0.15, &claw);
             if i == 0 {
@@ -215,14 +228,14 @@ fn membrane_wing(f: &'static Frame, h: Hide, moves: &Moves) -> Model {
                 for &(at, long) in f.spikes {
                     let (p, v) = (line[at], sub(line[at + 1], line[at - 1]));
                     let out = [-v[1] / len(v), v[0] / len(v)];
-                    let tip = add(p, [out[0] * long - v[0] / len(v) * 1.2, out[1] * long - v[1] / len(v) * 1.2]);
+                    let tip = add(p, [out[0] * long - v[0] / len(v) * 1.2 * f.size, out[1] * long - v[1] / len(v) * 1.2 * f.size]);
                     plane.bar(b, p, lerp(p, tip, 0.62), 1.5 * g, 1.4 * g, 0.0, 0.2, &bone);
                     plane.bar(b, lerp(p, tip, 0.55), tip, 0.9 * g, 0.9 * g, 0.0, 0.1, &claw);
                 }
             }
             if i < 2 {
                 let (mine, next) = (curve(points, 14), curve(f.fingers[i + 1], 14));
-                let mut rim = sag(mine[13], next[13], f.wrist, 0.3, 8);
+                let mut rim = sag(mine[13], next[13], f.wrist, f.dip, 8);
                 let mut shape = mine[..14].to_vec();
                 if i == 0 {
                     let spare = swung(&next, f.wrist, -20.0, 0.84);
@@ -233,15 +246,33 @@ fn membrane_wing(f: &'static Frame, h: Hide, moves: &Moves) -> Model {
                     shape.extend(&rim);
                     shape.extend(next[1..14].iter().rev());
                 }
-                skin(&plane, b, h, shape, vec![mine, next], rim, i as f32 * 0.16, i as u32 + 1);
+                skin_at(&plane, b, h, shape, vec![mine, next], rim, i as f32 * 0.16 * f.size, i as u32 + 1, f.size);
             }
         }
     })
 }
 
+/// El color del neón en cada sitio: va subiendo por el ala.
+fn hue(x: f32, y: f32, time: f32, much: f32) -> Rgba {
+    let c = hsv(time - y * 0.045 + x * 0.03, 0.72, much);
+    [c[0], c[1], c[2], 3]
+}
+/// Un tubo encendido.
+fn tube() -> Paint {
+    brush(|s| hue(s.at[0].abs(), s.at[1], s.time, 1.0))
+}
+
 /// La piel entre los huesos, con el borde roto.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn skin(plane: &Plane, bone: &mut Bone, h: Hide, shape: Vec<P2>, bones: Vec<Vec<P2>>, rim: Vec<P2>, z: f32, seed: u32) {
+    skin_at(plane, bone, h, shape, bones, rim, z, seed, 1.0);
+}
+/// Lo mismo con el dibujo al tamaño del ala.
+#[allow(clippy::too_many_arguments)]
+fn skin_at(plane: &Plane, bone: &mut Bone, h: Hide, shape: Vec<P2>, bones: Vec<Vec<P2>>, rim: Vec<P2>, z: f32, seed: u32, size: f32) {
+    if matches!(h.look, Skin::Bare) {
+        return;
+    }
     let low = shape.iter().fold([99.0f32; 2], |a, p| [a[0].min(p[0]), a[1].min(p[1])]).map(|v| (v - 0.5).floor());
     let high = shape.iter().fold([-99.0f32; 2], |a, p| [a[0].max(p[0]), a[1].max(p[1])]).map(|v| (v + 0.5).ceil());
     plane.sheet(bone, low, high, z, move |p, s| {
@@ -250,6 +281,19 @@ pub(crate) fn skin(plane: &Plane, bone: &mut Bone, h: Hide, shape: Vec<P2>, bone
         }
         let (edge, along) = near(&rim, p);
         let bone = bones.iter().map(|b| near(b, p).0).fold(f32::MAX, f32::min);
+        if let Skin::Neon = h.look {
+            // El contorno, y una rejilla que apenas se ve.
+            let cell = [p[0], p[1]].map(|v| (v * DENSITY).floor() as i32);
+            return if edge < 0.5 {
+                hue(p[0] + 3.9, p[1] + 20.8, s.time, 1.0)
+            } else if cell[0].rem_euclid(5) == 0 || cell[1].rem_euclid(5) == 0 {
+                mix(hue(p[0] + 3.9, p[1] + 20.8, s.time, 0.5), [6, 7, 12, 3], 0.55)
+            } else {
+                h.skin.at(0.1 + (bone * 0.2).min(0.3))
+            };
+        }
+        // Lo que sigue se mide como en un ala grande.
+        let (edge, bone, q) = (edge / size, bone / size, p.map(|v| v / size));
         // Mellas en el borde, de uno a tres píxeles; las rotas, mucho más.
         let bite = chance((along * 24.0) as i32, 0, seed ^ 90);
         let torn = match h.look {
@@ -261,19 +305,19 @@ pub(crate) fn skin(plane: &Plane, bone: &mut Bone, h: Hide, shape: Vec<P2>, bone
             return CLEAR;
         }
         if let Skin::Torn(k) = h.look
-            && cloud(p[0] * 0.42 + 7.0, p[1] * 0.42, seed ^ 77) < 0.2 * k
+            && cloud(q[0] * 0.42 + 7.0, q[1] * 0.42, seed ^ 77) < 0.2 * k
             && bone > 1.6
         {
             return CLEAR;
         }
-        let fold = (along * TAU * 4.0 + cloud(p[0] * 0.3, p[1] * 0.3, seed) * 2.0).sin();
+        let fold = (along * TAU * 4.0 + cloud(q[0] * 0.3, q[1] * 0.3, seed) * 2.0).sin();
         let grain = (chance((p[0] * 1.5) as i32, (p[1] * 1.5) as i32, seed) - 0.5) * 0.1;
         let hem = if edge < torn + 0.7 { 0.16 } else { 0.0 };
         match h.look {
             Skin::Torn(_) => h.skin.at(0.1 + (bone * 0.12).min(0.62) + fold * 0.1 + grain - hem),
             Skin::Stars => nebula(h.skin, p, s, bone),
             Skin::Veins(v) => {
-                let line = (cloud(p[0] * 0.5, p[1] * 0.5, 31 + seed) - cloud(p[0] * 0.5 + 9.0, p[1] * 0.5, 37 + seed)).abs();
+                let line = (cloud(q[0] * 0.5, q[1] * 0.5, 31 + seed) - cloud(q[0] * 0.5 + 9.0, q[1] * 0.5, 37 + seed)).abs();
                 let beat = 0.5 + 0.5 * ((s.time - bone * 0.09) * TAU).sin();
                 if line < 0.035 && bone > 0.9 {
                     let c = mix(lit(v), [0, 0, 0, 2], 0.45 - beat * 0.45);
@@ -318,9 +362,11 @@ struct Plume {
     /// Todos los colores, uno detrás de otro.
     rainbow: bool,
     sharp: bool,
+    /// Franjas oscuras por unidad, como las de un halcón.
+    bars: f32,
 }
 
-const WHITE_PLUME: Plume = Plume { body: Ramp([0x7D88A8, 0xA3AECB, 0xC6D0E4, 0xE1E8F4, 0xF4F7FC, 0xFFFFFF]), tip: Ramp([0x6E7FA8, 0x93A7CE, 0xB5C9E8, 0xD3E3F7, 0xECF5FF, 0xFFFFFF]), turn: 0.62, lit: 2.0, base: 0.74, rag: 0.4, flame: 0.0, rainbow: false, sharp: false };
+const WHITE_PLUME: Plume = Plume { body: Ramp([0x7D88A8, 0xA3AECB, 0xC6D0E4, 0xE1E8F4, 0xF4F7FC, 0xFFFFFF]), tip: Ramp([0x6E7FA8, 0x93A7CE, 0xB5C9E8, 0xD3E3F7, 0xECF5FF, 0xFFFFFF]), turn: 0.62, lit: 2.0, base: 0.74, rag: 0.4, flame: 0.0, rainbow: false, sharp: false, bars: 0.0 };
 
 impl Plume {
     fn at(&self, p: P2, long: f32, half: f32, seed: u32, time: f32) -> Rgba {
@@ -341,7 +387,7 @@ impl Plume {
             return CLEAR;
         }
         let border = wide - v.abs() < 1.05 * px / half;
-        let tone = self.base + if shaft { 0.24 } else if barb.rem_euclid(4) == 0 { -0.09 } else { 0.0 } + if v > 0.0 { 0.05 } else { -0.05 } + if border { if v > 0.0 { 0.14 } else { -0.18 } } else { 0.0 } + (0.5 - t) * 0.1;
+        let tone = self.base + if shaft { 0.24 } else if barb.rem_euclid(4) == 0 { -0.09 } else { 0.0 } + if v > 0.0 { 0.05 } else { -0.05 } + if border { if v > 0.0 { 0.14 } else { -0.18 } } else { 0.0 } + (0.5 - t) * 0.1 - if self.bars > 0.0 && t > 0.2 && (p[0] * self.bars).fract() < 0.4 { 0.32 } else { 0.0 };
         let mixed = t + (chance((p[0] * 2.0) as i32, (p[1] * 3.0) as i32, seed ^ 8) - 0.5) * 0.12;
         let shine = mixed > self.lit;
         let tone = if shine { tone + ((time + t * 0.6 + f32::from(seed as u8) * 0.13) * TAU).sin() * 0.1 } else { tone };
@@ -453,9 +499,12 @@ fn tail(m: &mut Model, look: Plume, count: usize, long: f32, wide: f32) {
 // --- cristales, cuchillas y energía ---
 
 /// Un cristal de base cuadrada, de canto, con la punta escalonada.
-fn crystal(plane: &Plane, bone: &mut Bone, at: P2, angle: f32, long: f32, wide: f32, z: f32, look: &Paint) {
+const GEM: &[(f32, f32, f32)] = &[(0.0, 0.1, 0.6), (0.08, 0.2, 0.84), (0.18, 0.72, 1.0), (0.7, 0.8, 0.8), (0.78, 0.87, 0.6), (0.85, 0.94, 0.4), (0.92, 1.0, 0.2)];
+/// `steps`: de dónde a dónde va cada tramo y lo ancho que es.
+#[allow(clippy::too_many_arguments)]
+fn prism(plane: &Plane, bone: &mut Bone, at: P2, angle: f32, long: f32, wide: f32, z: f32, look: &Paint, steps: &[(f32, f32, f32)]) {
     plane.tilted(bone, at, angle, 45.0, z, |local, bone| {
-        for (from, to, w) in [(0.0, 0.1, 0.6), (0.08, 0.2, 0.84), (0.18, 0.72, 1.0), (0.7, 0.8, 0.8), (0.78, 0.87, 0.6), (0.85, 0.94, 0.4), (0.92, 1.0, 0.2)] {
+        for &(from, to, w) in steps {
             let (w, a, b) = (wide * w, from * long, to * long);
             let x = if local.side > 0.0 { local.at[0] + a } else { local.at[0] - b };
             bone.cube([x, local.at[1] - w / 2.0, local.at[2] - w / 2.0], [b - a, w, w], look);
@@ -507,7 +556,7 @@ fn crystals(r: Ramp, rock: Option<Ramp>, set: &'static [(f32, f32, f32)], moves:
                     }
                 });
             }
-            crystal(&plane, b, from, 0.0, long, wide, z, &facets(r, plane.point(from), long));
+            prism(&plane, b, from, 0.0, long, wide, z, &facets(r, plane.point(from), long), GEM);
         }
     })
 }
@@ -631,7 +680,7 @@ fn swords(r: Ramp, guard: Ramp, shine: bool, moves: &Moves) -> Model {
 }
 
 /// Rayos que cambian de forma varias veces por segundo.
-fn bolts(core: u32, glow: u32, dark: u32, moves: &Moves) -> Model {
+fn bolts(core: u32, glow: u32, dark: u32, size: f32, moves: &Moves) -> Model {
     pair(|m, k, side| {
         let w = moves(k);
         let plane = Plane { at: blade_bone(k), side: k };
@@ -639,23 +688,23 @@ fn bolts(core: u32, glow: u32, dark: u32, moves: &Moves) -> Model {
         shoulder(m, k, &root, plane.at, &w);
         for shape in 0..3u32 {
             let b = m.bone(&format!("lexAlaRayo{shape}{side}"), &root, plane.at);
-            let size = (w.size)(Piece { i: shape as usize, n: 3, k });
-            b.scales(format!("math.floor(math.mod(query.life_time * 9 + {}, 3)) == {shape} ? {size} : 0.001", if k > 0.0 { 0 } else { 1 }));
+            let grown = (w.size)(Piece { i: shape as usize, n: 3, k });
+            b.scales(format!("math.floor(math.mod(query.life_time * 9 + {}, 3)) == {shape} ? {grown} : 0.001", if k > 0.0 { 0 } else { 1 }));
             for (i, (angle, long)) in [(44.0, 13.0), (22.0, 18.0), (0.0, 19.0), (-25.0, 16.0), (-52.0, 12.0)].into_iter().enumerate() {
-                let n = 7;
+                let (n, long, thin) = (7, long * size, size.sqrt());
                 let mut line = vec![[0.0, 0.0]];
                 for j in 1..=n {
                     let t = j as f32 / n as f32;
-                    let off = (chance(j, i as i32, 50 + shape) - 0.5) * 4.4 * (1.0 - t * 0.4) * if j % 2 == 0 { 1.0 } else { -1.0 };
+                    let off = (chance(j, i as i32, 50 + shape) - 0.5) * 4.4 * size * (1.0 - t * 0.4) * if j % 2 == 0 { 1.0 } else { -1.0 };
                     line.push(add(polar([0.0, 0.0], angle - t * 14.0, long * t), polar([0.0, 0.0], angle + 90.0, off.abs() * if j % 2 == 0 { 0.7 } else { -0.7 })));
                 }
                 let from = line[3];
-                let branch = vec![from, add(from, polar([0.0, 0.0], angle - 50.0, 2.6)), add(from, polar([0.0, 0.0], angle - 26.0, 5.6))];
+                let branch = vec![from, add(from, polar([0.0, 0.0], angle - 50.0, 2.6 * size)), add(from, polar([0.0, 0.0], angle - 26.0, 5.6 * size))];
                 let low = line.iter().chain(&branch).fold([99.0f32; 2], |a, p| [a[0].min(p[0]), a[1].min(p[1])]).map(|v| (v - 1.5).floor());
                 let high = line.iter().chain(&branch).fold([-99.0f32; 2], |a, p| [a[0].max(p[0]), a[1].max(p[1])]).map(|v| (v + 1.5).ceil());
-                plane.layers(b, low, high, i as f32 * 0.3 - 0.6, 0.5, move |p, _| {
+                plane.layers(b, low, high, (i as f32 * 0.3 - 0.6) * size, 0.5 * thin, move |p, _| {
                     let ((d, t), (e, u)) = (near(&line, p), near(&branch, p));
-                    let (w, x) = (1.25 * (1.0 - t * 0.72), 0.62 * (1.0 - u * 0.7));
+                    let (w, x) = (1.25 * thin * (1.0 - t * 0.72), 0.62 * thin * (1.0 - u * 0.7));
                     let a = (d / w).min(e / x);
                     if a < 0.42 { lit(core) } else if a < 0.78 { lit(glow) } else if a < 1.05 { lit(dark) } else { CLEAR }
                 });
@@ -665,7 +714,7 @@ fn bolts(core: u32, glow: u32, dark: u32, moves: &Moves) -> Model {
         let ball = brush(move |s| if s.edge() { lit(glow) } else { lit(core) });
         let b = m.bone(&format!("lexAlaNucleo{side}"), &root, plane.at);
         b.rotates("query.life_time * 210", "query.life_time * 170", "");
-        b.block(plane.at, [2.4, 2.4, 2.4], &ball);
+        b.block(plane.at, [2.4 * size.sqrt(); 3], &ball);
     })
 }
 
@@ -723,14 +772,14 @@ const DEVIL: Hide = Hide { bone: Ramp([0x0D0507, 0x1C0A0D, 0x301216, 0x4A1B20, 0
 const VAMPIRE: Hide = Hide { bone: Ramp([0x060608, 0x0E0E12, 0x18181F, 0x26262F, 0x3B3B47, 0x5C5C6B]), skin: Ramp([0x0A080C, 0x141017, 0x201923, 0x2E2431, 0x413341, 0x5B4857]), claw: Ramp([0x5E5E6A, 0x80808C, 0xA3A3AE, 0xC4C4CD, 0xE0E0E6, 0xFFFFFF]), look: Skin::Torn(0.45), thick: 0.8 };
 const REAPER: Hide = Hide { bone: BONE, skin: Ramp([0x141210, 0x211D19, 0x302A24, 0x40382F, 0x53493D, 0x6B5F50]), claw: Ramp([0x3A3329, 0x5B5140, 0x877A60, 0xB0A283, 0xD2C6A6, 0xEAE1C8]), look: Skin::Rags, thick: 0.72 };
 
-const FALLEN: Plume = Plume { body: Ramp([0x070709, 0x101014, 0x1B1B22, 0x292932, 0x3D3D49, 0x5F5F6F]), tip: Ramp([0x3A060B, 0x650B12, 0x961720, 0xC62A2E, 0xEE5147, 0xFF9A83]), turn: 0.7, lit: 2.0, base: 0.52, rag: 0.8, flame: 0.0, rainbow: false, sharp: false };
-const RAVEN: Plume = Plume { body: Ramp([0x05070C, 0x0B0F18, 0x131A29, 0x1D2840, 0x2D3E62, 0x4C689B]), tip: Ramp([0x04060A, 0x090D15, 0x101622, 0x182236, 0x263552, 0x3E557F]), turn: 0.55, lit: 2.0, base: 0.46, rag: 0.7, flame: 0.0, rainbow: false, sharp: true };
-const DEATH: Plume = Plume { body: Ramp([0x060707, 0x0E1010, 0x1A1E1D, 0x2B312F, 0x47514D, 0x7C8B84]), tip: Ramp([0x040505, 0x0A0C0B, 0x131615, 0x212624, 0x39423F, 0x6A7872]), turn: 0.5, lit: 2.0, base: 0.44, rag: 1.6, flame: 0.0, rainbow: false, sharp: true };
-const PHOENIX: Plume = Plume { body: Ramp([0x5A0F06, 0x8E1A08, 0xC42F0B, 0xEB5714, 0xFF8A2A, 0xFFBE5C]), tip: Ramp([0xE84E10, 0xFF7A1A, 0xFFA02E, 0xFFC247, 0xFFE07D, 0xFFF8D0]), turn: 0.56, lit: 0.34, base: 0.52, rag: 0.4, flame: 1.0, rainbow: false, sharp: true };
-const EAGLE: Plume = Plume { body: Ramp([0x24140B, 0x3A2212, 0x57351C, 0x774C2A, 0x9C6B3E, 0xC59660]), tip: Ramp([0x160D08, 0x24160D, 0x362214, 0x4B311E, 0x664730, 0x8A6749]), turn: 0.68, lit: 2.0, base: 0.52, rag: 0.6, flame: 0.0, rainbow: false, sharp: false };
-const GOLDEN: Plume = Plume { body: GOLD, tip: Ramp([0xA8641B, 0xD9962B, 0xF5C447, 0xFFDD72, 0xFFEFA8, 0xFFFFE8]), turn: 0.6, lit: 0.82, base: 0.56, rag: 0.4, flame: 0.0, rainbow: false, sharp: false };
+const FALLEN: Plume = Plume { body: Ramp([0x070709, 0x101014, 0x1B1B22, 0x292932, 0x3D3D49, 0x5F5F6F]), tip: Ramp([0x3A060B, 0x650B12, 0x961720, 0xC62A2E, 0xEE5147, 0xFF9A83]), turn: 0.7, lit: 2.0, base: 0.52, rag: 0.8, flame: 0.0, rainbow: false, sharp: false, bars: 0.0 };
+const RAVEN: Plume = Plume { body: Ramp([0x05070C, 0x0B0F18, 0x131A29, 0x1D2840, 0x2D3E62, 0x4C689B]), tip: Ramp([0x04060A, 0x090D15, 0x101622, 0x182236, 0x263552, 0x3E557F]), turn: 0.55, lit: 2.0, base: 0.46, rag: 0.7, flame: 0.0, rainbow: false, sharp: true, bars: 0.0 };
+const DEATH: Plume = Plume { body: Ramp([0x060707, 0x0E1010, 0x1A1E1D, 0x2B312F, 0x47514D, 0x7C8B84]), tip: Ramp([0x040505, 0x0A0C0B, 0x131615, 0x212624, 0x39423F, 0x6A7872]), turn: 0.5, lit: 2.0, base: 0.44, rag: 1.6, flame: 0.0, rainbow: false, sharp: true, bars: 0.0 };
+const PHOENIX: Plume = Plume { body: Ramp([0x5A0F06, 0x8E1A08, 0xC42F0B, 0xEB5714, 0xFF8A2A, 0xFFBE5C]), tip: Ramp([0xE84E10, 0xFF7A1A, 0xFFA02E, 0xFFC247, 0xFFE07D, 0xFFF8D0]), turn: 0.56, lit: 0.34, base: 0.52, rag: 0.4, flame: 1.0, rainbow: false, sharp: true, bars: 0.0 };
+const EAGLE: Plume = Plume { body: Ramp([0x24140B, 0x3A2212, 0x57351C, 0x774C2A, 0x9C6B3E, 0xC59660]), tip: Ramp([0x160D08, 0x24160D, 0x362214, 0x4B311E, 0x664730, 0x8A6749]), turn: 0.68, lit: 2.0, base: 0.52, rag: 0.6, flame: 0.0, rainbow: false, sharp: false, bars: 0.0 };
+const GOLDEN: Plume = Plume { body: GOLD, tip: Ramp([0xA8641B, 0xD9962B, 0xF5C447, 0xFFDD72, 0xFFEFA8, 0xFFFFE8]), turn: 0.6, lit: 0.82, base: 0.56, rag: 0.4, flame: 0.0, rainbow: false, sharp: false, bars: 0.0 };
 const PRISM: Plume = Plume { rainbow: true, base: 0.55, ..WHITE_PLUME };
-const STORM: Plume = Plume { body: Ramp([0x06142E, 0x0A2350, 0x10387E, 0x1A56B4, 0x3384E6, 0x7FC2FF]), tip: Ramp([0x1C6FE0, 0x2E97FF, 0x58B9FF, 0x8FD6FF, 0xC3ECFF, 0xFFFFFF]), turn: 0.6, lit: 0.55, base: 0.5, rag: 0.9, flame: 0.0, rainbow: false, sharp: true };
+const STORM: Plume = Plume { body: Ramp([0x06142E, 0x0A2350, 0x10387E, 0x1A56B4, 0x3384E6, 0x7FC2FF]), tip: Ramp([0x1C6FE0, 0x2E97FF, 0x58B9FF, 0x8FD6FF, 0xC3ECFF, 0xFFFFFF]), turn: 0.6, lit: 0.55, base: 0.5, rag: 0.9, flame: 0.0, rainbow: false, sharp: true, bars: 0.0 };
 
 /// Tres pares: el de arriba y el de abajo, más pequeños.
 fn seraph() -> Model {
@@ -756,7 +805,7 @@ macro_rules! wing {
     };
 }
 
-pub static ALL: [Wing; 25] = [
+pub static ALL: [Wing; 39] = [
     wing!("wings-dragon", "Dragón esmeralda", 1, membrane_wing(&DRAGON, FOREST, &dance::emerald)),
     wing!("wings-ender", "Dragón del End", 8, membrane_wing(&DRAGON, ENDER, &dance::ender)),
     wing!("wings-crimson", "Dragón carmesí", 1, membrane_wing(&DRAGON, CRIMSON, &dance::crimson)),
@@ -784,6 +833,21 @@ pub static ALL: [Wing; 25] = [
     wing!("wings-earth", "Tierra viva", 1, crystals(Ramp([0x0B5E3A, 0x12905A, 0x22C27C, 0x5CE8A2, 0xA6FBCB, 0xEFFFF6]), Some(Ramp([0x2B2E34, 0x3D4148, 0x52575F, 0x6A7079, 0x888F98, 0xAEB4BB])), &[(48.0, 11.5, 3.0), (22.0, 15.0, 3.6), (-4.0, 15.0, 3.5), (-31.0, 12.0, 3.0), (-60.0, 9.0, 2.6)], &dance::earth)),
     wing!("wings-blades", "Cuchillas", 8, blades(STEEL, COAL, 0xFF3B30, &dance::knives)),
     wing!("wings-swords", "Espadas de diamante", 12, swords(Ramp([0x0B3B3A, 0x1A7F7C, 0x2CC5BE, 0x4AEDD9, 0xA1FBE8, 0xFFFFFF]), WOOD, true, &dance::swords)),
-    wing!("wings-bolt", "Rayo", 1, bolts(0xFFFFFF, 0x6FD3FF, 0x2B7BFF, &dance::bolt)),
+    wing!("wings-bolt", "Rayo", 1, bolts(0xFFFFFF, 0x6FD3FF, 0x2B7BFF, 1.0, &dance::bolt)),
     wing!("wings-matrix", "Matrix", 16, code(Ramp([0x041008, 0x0A3A1A, 0x12702F, 0x1FB34A, 0x4BEE76, 0xE2FFE6]), &dance::matrix)),
+    // Las pequeñas.
+    wing!("wings-mini-dragon", "Mini dragón negro", 1, small::coal()),
+    wing!("wings-mini-ember", "Mini dragón de brasas", 8, small::ember()),
+    wing!("wings-mini-frost", "Mini dragón de hielo", 1, small::rime()),
+    wing!("wings-mini-venom", "Mini dragón de veneno", 8, small::venom()),
+    wing!("wings-mini-demon", "Mini demonio", 1, small::imp()),
+    wing!("wings-mini-bat", "Mini murciélago", 1, small::bat()),
+    wing!("wings-mini-bone", "Mini huesos", 1, small::ribs()),
+    wing!("wings-mini-raven", "Mini cuervo", 1, small::crow()),
+    wing!("wings-mini-hawk", "Mini halcón", 1, small::hawk()),
+    wing!("wings-mini-soul", "Mini fuego azul", 8, small::soul()),
+    wing!("wings-mini-shards", "Mini esquirlas", 1, small::shards()),
+    wing!("wings-mini-kunai", "Mini kunáis", 12, small::kunais()),
+    wing!("wings-mini-spark", "Mini chispa", 1, small::spark()),
+    wing!("wings-mini-neon", "Mini neón RGB", 16, small::neon()),
 ];

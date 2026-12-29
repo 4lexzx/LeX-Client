@@ -78,7 +78,7 @@ fn side_button(w: WPARAM) -> u32 {
 pub fn take_clicks() -> Vec<(bool, f64)> {
     std::mem::take(&mut *CLICKS.lock().unwrap_or_else(|e| e.into_inner()))
 }
-fn click(right: bool) {
+pub fn click(right: bool) {
     // La hora en que se pulsó, no en la que el juego atiende el mensaje.
     let late = unsafe { GetTickCount().wrapping_sub(GetMessageTime() as u32) };
     let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());

@@ -10,13 +10,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use lex_core::channel::{self, flag};
 use lex_cosmetics::catalog::{self, Slot};
+use lex_cosmetics::sparks::CHEST;
 use lex_ui::hud::{MATERIALS, Piece};
 
+use super::parts::{self, Look, PLAYING, Who};
 use super::tags::Tag;
 
 #[derive(Clone, Debug)]
 pub struct Player {
     pub actor: usize,
+    /// Cómo lo tiene apuntado el juego.
+    who: Option<Who>,
     /// Su nombre en la lista del juego, cuando se sabe.
     pub name: Option<String>,
     pub seen: f64,
@@ -36,6 +40,10 @@ pub struct Player {
     fake: bool,
     /// Tu último golpe a este jugador.
     mine: f64,
+    /// Tu último ataque a este jugador, a qué distancia, y cuándo se ha enseñado uno.
+    attacked: f64,
+    reached: f32,
+    shown: f64,
     /// Desde cuándo no se dibuja estando a la vista.
     missing: Option<f64>,
     /// Lo lejos que está de la cámara.
@@ -46,6 +54,26 @@ pub struct Player {
     below: u8,
     written: Option<f32>,
     read_at: f64,
+    /// Su modo de juego, y cuándo se miró lo que el juego sabe de él.
+    mode: Option<i32>,
+    looked: f64,
+    /// Desde cuándo no está en el mundo.
+    gone: Option<f64>,
+    /// Cuándo ha aparecido de golpe en otro sitio, y dónde estaba.
+    jumped: Option<(f64, [f32; 3])>,
+}
+impl Player {
+    /// Lo acaban de sacar de la partida.
+    fn outed(&mut self, mode: Option<i32>) -> bool {
+        let before = self.mode;
+        self.mode = mode.or(before);
+        before == Some(PLAYING) && mode.is_some_and(|m| m != PLAYING)
+    }
+    /// Aquel salto fue con una perla: hace daño al llegar. Quien reaparece llega
+    /// entero; si el servidor no dice su vida, tu golpe tuvo que ser justo antes.
+    fn pearl(&self, at: f64, told: bool) -> bool {
+        self.hurt_at >= at - 0.1 && if told { self.health < self.max_health - 0.01 } else { self.mine < at - 0.1 }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -63,8 +91,10 @@ pub struct Me {
     /// De la cámara a ti.
     pub distance: f32,
     pub armor: [Option<Piece>; 4],
+    /// Hacia dónde miras, y la última vez que lo ha dicho el juego.
     pub pitch: f32,
     pub yaw: f32,
+    turned: Option<f64>,
     pub speed: f32,
     pub day: f32,
     pub time: f32,
@@ -75,6 +105,23 @@ pub struct Me {
     hurt_at: f64,
     materials: [Option<u8>; 4],
     jumped_at: f64,
+    mode: Option<i32>,
+    /// La altura desde la que caes, y la última vez que llevabas cayendo un rato.
+    top: f32,
+    falling_at: f64,
+    /// Cuándo te han sacado de la partida.
+    out_at: f64,
+    /// Cuándo has pasado de caer al vacío a estar arriba.
+    saved: Option<f64>,
+    /// Has muerto sin que el juego lo cuente: falta decirlo.
+    dying: Option<f64>,
+}
+impl Me {
+    /// Desde dónde miras: con tus ojos y agachado, la cámara baja.
+    fn eyes(&self) -> [f32; 3] {
+        let low = if self.first_person && self.sneaking { 0.31 } else { 0.0 };
+        [self.pos[0], self.pos[1] + EYES - low, self.pos[2]]
+    }
 }
 
 /// Alguien de tu partida.
@@ -89,7 +136,9 @@ struct Somebody {
 /// Cosas que acaban de pasar, para sonidos y avisos.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    /// Le has dado a alguien.
+    /// Se ve un golpe tuyo.
+    Strike,
+    /// Le has hecho daño a alguien.
     Hit,
     Hurt,
     Kill,
@@ -103,6 +152,14 @@ pub struct Kill {
     pub pos: [f32; 3],
 }
 
+/// Un golpe tuyo, donde se ve: el suelo de su efecto y su tamaño.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Strike {
+    pub serial: u32,
+    pub pos: [f32; 3],
+    pub size: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Combat {
     pub combo: u32,
@@ -113,8 +170,11 @@ pub struct Combat {
     pub kills: u32,
     pub best: u32,
     pub kill: Kill,
-    /// Tu último golpe que ha hecho daño.
-    pub strike: Kill,
+    /// Tu último golpe que se ha enseñado, y cuándo.
+    pub strike: Strike,
+    pub strike_at: f64,
+    /// El juego dice a quién atacas y cuándo: no hay que adivinarlo por los clics.
+    exact: bool,
     /// Muertes que el juego no cuenta: muchos servidores no te matan, te quitan de
     /// en medio con la vida llena.
     pub fell: u32,
@@ -155,13 +215,27 @@ pub struct World {
 
 /// Un golpe cuenta como tuyo si acababas de hacer clic, con margen para el ping.
 const CLICK: f64 = 0.7;
+/// Y si el juego dice que lo has atacado, con el que tarde el servidor en contarlo.
+const ANSWER: f64 = 0.8;
+/// Si desaparece así de pronto tras atacarlo, no ha dado tiempo ni a contar el golpe.
+const SURE: f64 = 1.5;
+/// Lo menos que pasa entre dos golpes enseñados sobre el mismo: con un autoclick se
+/// taparían unos a otros.
+const EVERY: f64 = 0.095;
 /// Alcance máximo razonable: con lag, el rival se ve más lejos de lo que está.
 const NEAR: f32 = 7.0;
 /// Una lista así de corta es la de tu partida, no la de todo el servidor.
 const SHORT: usize = 24;
-/// Si muere en este tiempo tras tu golpe, la baja es tuya.
-const CREDIT: f64 = 5.0;
+/// Si cae en este tiempo tras tu golpe, la baja es tuya: hasta el fondo del vacío
+/// se tarda unos segundos.
+const CREDIT: f64 = 10.0;
+/// Cuando solo lo parece: ha dejado de dibujarse o ha saltado a otro sitio.
+const DOUBT: f64 = 3.0;
+/// Lo que se espera desde que alguien deja de estar, por si se van todos.
+const LATE: f64 = 0.15;
 const EYES: f32 = 1.62;
+/// Cuánto tienen que durar los ceros de [`World::turned`] para creérselos.
+const BLANK: f64 = 0.1;
 /// El juego enseña el marcador que va bajo el nombre desde más cerca que esto.
 const BELOW_FROM: f32 = 9.95;
 
@@ -178,22 +252,55 @@ fn direction(pitch: f32, yaw: f32) -> [f32; 3] {
     [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
 }
 
-/// Distancia desde los ojos hasta la caja de un jugador: por donde pasa la
-/// mira o, si pasa al lado, el punto más cercano.
-pub fn reach(eyes: [f32; 3], look: [f32; 3], feet: [f32; 3]) -> f32 {
-    let (low, high) = ([feet[0] - 0.3, feet[1], feet[2] - 0.3], [feet[0] + 0.3, feet[1] + 1.8, feet[2] + 0.3]);
+/// A qué distancia entra una línea en la caja de un jugador, si pasa por ella.
+fn enters(eyes: [f32; 3], way: [f32; 3], feet: [f32; 3]) -> Option<f32> {
+    let [low, high] = body(feet);
     let (mut near, mut far) = (0.0f32, f32::MAX);
     for i in 0..3 {
-        let inv = 1.0 / if look[i].abs() < 1e-6 { 1e-6 } else { look[i] };
+        let inv = 1.0 / if way[i].abs() < 1e-6 { 1e-6 } else { way[i] };
         let (a, b) = ((low[i] - eyes[i]) * inv, (high[i] - eyes[i]) * inv);
         near = near.max(a.min(b));
         far = far.min(a.max(b));
     }
-    if near <= far && far < 1e6 {
-        return near;
-    }
-    let closest: [f32; 3] = std::array::from_fn(|i| eyes[i].clamp(low[i], high[i]));
-    length(sub(closest, eyes))
+    (near <= far && far < 1e6).then_some(near)
+}
+fn body(feet: [f32; 3]) -> [[f32; 3]; 2] {
+    [[feet[0] - 0.3, feet[1], feet[2] - 0.3], [feet[0] + 0.3, feet[1] + 1.8, feet[2] + 0.3]]
+}
+
+/// Distancia desde los ojos hasta la caja de un jugador: por donde pasa la
+/// mira o, si pasa al lado, el punto más cercano.
+pub fn reach(eyes: [f32; 3], look: [f32; 3], feet: [f32; 3]) -> f32 {
+    enters(eyes, look, feet).unwrap_or_else(|| {
+        let [low, high] = body(feet);
+        let closest: [f32; 3] = std::array::from_fn(|i| eyes[i].clamp(low[i], high[i]));
+        length(sub(closest, eyes))
+    })
+}
+
+/// Hacia dónde y a qué distancia está el punto de su cuerpo por el que entra la mira.
+fn aimed(m: &Me, feet: [f32; 3]) -> ([f32; 3], f32) {
+    let (eyes, look) = (m.eyes(), direction(m.pitch, m.yaw));
+    enters(eyes, look, feet).map_or_else(
+        || {
+            // La mira pasa al lado: en su cuerpo, a la altura a la que apuntas.
+            let flat = f32::hypot(feet[0] - eyes[0], feet[2] - eyes[2]);
+            let high = eyes[1] + look[1] / f32::hypot(look[0], look[2]).max(0.2) * flat;
+            let to = sub([feet[0], high.clamp(feet[1] + 0.5, feet[1] + 1.5), feet[2]], eyes);
+            let way = to.map(|v| v / length(to).max(0.01));
+            (way, enters(eyes, way, feet).unwrap_or(0.0))
+        },
+        |near| (look, near),
+    )
+}
+
+/// Dónde se ve un golpe, contando el suelo de su efecto, y a qué tamaño: ese punto,
+/// un poco hacia ti para que no quede dentro del cuerpo. Pegado a alguien, el efecto
+/// entero no cabría en la pantalla: de cerca es más pequeño.
+fn seen_at(m: &Me, (way, near): ([f32; 3], f32)) -> ([f32; 3], f32) {
+    let eyes = m.eyes();
+    let (far, size) = if m.first_person { ((near - 0.2).max(0.35), ((near - 0.2).max(0.35) / 2.4).min(1.0)) } else { (near, 1.0) };
+    (std::array::from_fn(|i| eyes[i] + way[i] * far - if i == 1 { CHEST * size } else { 0.0 }), size)
 }
 
 /// Daño que hace un golpe normal a quien lleva esta armadura.
@@ -205,7 +312,7 @@ fn damage(armor: &[Option<u8>; 4]) -> f32 {
 
 impl Default for Combat {
     fn default() -> Self {
-        Combat { combo: 0, reach: None, hit_at: -99.0, fight: None, kills: 0, best: 0, kill: Kill::default(), strike: Kill::default(), fell: 0, target: None, hits: 0, clicks_before: 0, clicks: 0, click_at: -99.0 }
+        Combat { combo: 0, reach: None, hit_at: -99.0, fight: None, kills: 0, best: 0, kill: Kill::default(), strike: Strike::default(), strike_at: -99.0, exact: false, fell: 0, target: None, hits: 0, clicks_before: 0, clicks: 0, click_at: -99.0 }
     }
 }
 
@@ -220,8 +327,8 @@ impl World {
     fn new_match(&mut self) {
         let c = &self.combat;
         // Los números de serie siguen: si volvieran atrás saltarían efectos solos.
-        let kept = |k: Kill| Kill { serial: k.serial, ..Kill::default() };
-        self.combat = Combat { best: c.best, clicks: c.clicks, kill: kept(c.kill), strike: kept(c.strike), fell: c.fell, ..Combat::default() };
+        let (kill, strike) = (Kill { serial: c.kill.serial, ..Kill::default() }, Strike { serial: c.strike.serial, ..Strike::default() });
+        self.combat = Combat { best: c.best, clicks: c.clicks, exact: c.exact, kill, strike, fell: c.fell, ..Combat::default() };
         self.players.clear();
         self.people.clear();
         self.moved = None;
@@ -289,11 +396,22 @@ impl World {
         listed.into_iter().filter(|p| me(p) || self.people.get(name(p)).map_or(ours, |s| !s.out)).collect()
     }
 
-    /// Alguien deja la partida: ha muerto o ya no está.
-    fn leaves(&mut self, i: usize) {
+    /// Alguien deja la partida: ha muerto o ya no está. Si tu último golpe fue hace
+    /// menos de `credit` segundos, la baja es tuya.
+    fn falls(&mut self, now: f64, i: usize, pos: [f32; 3], credit: f64) {
         if let Some(name) = &self.players[i].name {
             self.people.insert(name.clone(), Somebody { out: true, up: None });
         }
+        let p = &self.players[i];
+        if now - p.mine < credit || now - p.attacked < SURE {
+            self.killed(now, pos, i);
+        }
+    }
+
+    /// Sigues en el mismo sitio: si alguien deja de estar, no es que te hayan
+    /// llevado a ti a otra parte.
+    fn still(&self, now: f64) -> bool {
+        self.me.as_ref().is_some_and(|m| now - m.jumped_at > 2.0 && m.alive)
     }
 
     /// La partida se está dibujando ahora mismo: ni el menú, ni una pantalla de
@@ -319,10 +437,12 @@ impl World {
         std::array::from_fn(|i| ((v >> (4 * i)) & 15).checked_sub(1).map(|m| m as u8).filter(|m| (*m as usize) < MATERIALS.len()))
     }
 
-    /// Un jugador se está dibujando. Devuelve qué vida enseñar sobre él.
-    pub fn player(&mut self, now: f64, actor: usize, a: &[f32]) -> f32 {
-        let [local, x, y, z, health, max_health, hurt, flags, _yaw, distance, armor, ..] = *a else { return 0.0 };
-        let flags = flags as u32;
+    /// Un jugador se está dibujando. `look` es lo que el juego sabe de él, las veces
+    /// que se mira. Devuelve qué vida enseñar encima.
+    pub fn player(&mut self, now: f64, actor: usize, a: &[f32], who: Option<Who>, look: Option<Look>) -> f32 {
+        let [local, x, y, z, health, max_health, flags, _yaw, distance, armor, ..] = *a else { return 0.0 };
+        let (flags, looked) = (flags as u32, if look.is_some() { now } else { -99.0 });
+        let look = look.unwrap_or_default();
         // El muñeco del inventario y la cara de los mapas no son jugadores.
         if actor == 0 || flags & (flag::UI | flag::DOLL | flag::MAP) != 0 || !(x + y + z).is_finite() {
             return 0.0;
@@ -330,7 +450,7 @@ impl World {
         // El juego da la posición de los ojos; aquí todo se cuenta desde los pies.
         let (pos, armor, alive) = ([x, y - EYES, z], Self::unpack(armor), flags & flag::ALIVE != 0);
         if local != 0.0 {
-            self.myself(now, actor, pos, health, max_health, hurt, alive, armor);
+            self.myself(now, actor, pos, health, max_health, flags, armor, look);
             if let Some(m) = &mut self.me {
                 (m.first_person, m.sneaking, m.distance) = (flags & flag::FIRST_PERSON != 0, flags & flag::SNEAKING != 0, distance);
             }
@@ -339,14 +459,52 @@ impl World {
         }
         self.company = true;
         let invisible = flags & flag::INVISIBLE != 0;
-        let known = self.players.iter().position(|p| p.actor == actor);
+        let mut known = self.players.iter().position(|p| p.actor == actor);
+        // El juego vuelve a usar el sitio de quien se ha ido: este es otro.
+        if let Some(i) = known.filter(|i| who.is_some() && self.players[*i].who != who) {
+            if self.players[i].who.is_some() && self.still(now) {
+                self.falls(now, i, self.players[i].pos, CREDIT);
+            }
+            self.players.remove(i);
+            known = None;
+        }
         // Lo escrito manda: quien lo escribe suele no mandar la vida de verdad.
         let written = known.and_then(|i| self.players[i].written).map(|h| if self.most <= 10.0 { h * 2.0 } else { h });
         let health = written.unwrap_or(health);
         let Some(i) = known else {
             if self.players.len() < 200 {
                 let estimate = if health > 0.0 { health } else { 20.0 };
-                self.players.push(Player { actor, name: None, seen: now, pos, health, max_health, hurt, armor, invisible, alive, estimate, hurt_at: -99.0, real: false, fake: false, mine: -99.0, missing: None, lines: 1, below: 0, far: distance, written: None, read_at: -99.0 });
+                self.players.push(Player {
+                    actor,
+                    who,
+                    name: None,
+                    seen: now,
+                    pos,
+                    health,
+                    max_health,
+                    hurt: look.hurt.unwrap_or(0.0),
+                    armor,
+                    invisible,
+                    alive,
+                    estimate,
+                    hurt_at: -99.0,
+                    real: false,
+                    fake: false,
+                    mine: -99.0,
+                    attacked: -99.0,
+                    reached: 0.0,
+                    shown: -99.0,
+                    missing: None,
+                    lines: 1,
+                    below: 0,
+                    far: distance,
+                    written: None,
+                    read_at: -99.0,
+                    mode: look.mode,
+                    looked,
+                    gone: None,
+                    jumped: None,
+                });
             }
             return self.plate_of(self.players.len() - 1);
         };
@@ -354,11 +512,15 @@ impl World {
         p.far = distance;
         let gap = now - p.seen;
         let fresh = gap < 1.0;
-        let dropped = health < p.health - 0.01;
-        // El golpe se nota por el brillo o por la vida, según qué llegue antes.
+        let (hurt, dropped) = (look.hurt.unwrap_or(p.hurt), health < p.health - 0.01);
+        // El golpe se nota porque se pone rojo o por la vida, según qué llegue antes.
         let struck = fresh && (hurt > p.hurt + 0.5 || dropped) && now - p.hurt_at > 0.25;
         let teleported = fresh && length(sub(pos, p.pos)) > 8.0;
-        let fell = fresh && ((p.alive && !alive) || (p.health > 0.0 && health <= 0.0) || (!p.invisible && invisible && now - p.mine < 1.5) || (teleported && now - p.mine < 2.5));
+        let dead = (p.alive && !alive) || (p.health > 0.0 && health <= 0.0) || (!p.invisible && invisible && now - p.mine < 1.5);
+        let fell = p.outed(look.mode) || (fresh && dead);
+        if teleported {
+            p.jumped = Some((now, p.pos));
+        }
         if (health - p.health).abs() > 0.01 && fresh {
             p.real = true;
             self.sends_health = true;
@@ -378,18 +540,53 @@ impl World {
             p.hurt_at = now;
         }
         let old = std::mem::replace(&mut p.pos, pos);
-        (p.seen, p.health, p.max_health, p.hurt, p.armor, p.invisible, p.alive, p.missing) = (now, health, max_health, hurt, armor, invisible, alive, None);
+        (p.seen, p.health, p.max_health, p.hurt, p.armor, p.invisible, p.alive) = (now, health, max_health, hurt, armor, invisible, alive);
+        (p.missing, p.gone, p.looked) = (None, None, p.looked.max(looked));
         if struck {
             self.struck(now, i);
         }
         if fell {
-            self.leaves(i);
-            if now - self.players[i].mine < CREDIT {
-                self.killed(now, old, i);
-            }
+            self.falls(now, i, old, CREDIT);
         }
         self.sees_all |= !self.sees_all && self.behind(i);
         self.plate_of(i)
+    }
+
+    /// Los que no se están dibujando, porque no los miras o porque ya no están: el
+    /// juego sabe cuál de las dos cosas es.
+    pub fn unseen(&mut self, now: f64, look: impl Fn(Who) -> Option<Look>) {
+        let mut out = Vec::new();
+        for (i, p) in self.players.iter_mut().enumerate().filter(|(_, p)| now - p.seen > 0.05 && now - p.looked > 0.05 && p.gone.is_none()) {
+            let Some(l) = p.who.and_then(&look) else { continue };
+            p.looked = now;
+            if !l.here {
+                p.gone = Some(now);
+                continue;
+            }
+            if let Some([x, y, z]) = l.eyes {
+                let old = std::mem::replace(&mut p.pos, [x, y - EYES, z]);
+                if length(sub(p.pos, old)) > 8.0 {
+                    p.jumped = Some((now, old));
+                }
+            }
+            let hurt = l.hurt.unwrap_or(p.hurt);
+            if hurt > p.hurt + 0.5 {
+                p.hurt_at = now;
+            }
+            p.hurt = hurt;
+            if p.outed(l.mode) {
+                out.push((i, p.pos));
+            }
+        }
+        for (i, pos) in out {
+            self.falls(now, i, pos, CREDIT);
+        }
+    }
+
+    /// Toca mirar lo que el juego sabe de ese jugador: de cerca siempre, que es donde
+    /// se pelea; de lejos basta de vez en cuando.
+    fn due(&self, now: f64, actor: usize, far: f32) -> bool {
+        far < 9.0 || self.players.iter().find(|p| p.actor == actor).is_none_or(|p| now - p.looked > 0.1)
     }
 
     /// Toca mirar otra vez lo que pone sobre ese jugador.
@@ -438,7 +635,8 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn myself(&mut self, now: f64, actor: usize, pos: [f32; 3], health: f32, max_health: f32, hurt: f32, alive: bool, materials: [Option<u8>; 4]) {
+    fn myself(&mut self, now: f64, actor: usize, pos: [f32; 3], health: f32, max_health: f32, flags: u32, materials: [Option<u8>; 4], look: Look) {
+        let alive = flags & flag::ALIVE != 0;
         let fresh = self.me.as_ref().is_some_and(|m| now - m.seen < 2.0);
         // Al conectarse a otro sitio el juego crea tu jugador de nuevo.
         let same = self.me.as_ref().is_some_and(|m| m.actor == actor);
@@ -448,20 +646,90 @@ impl World {
             }
             self.moved = Some(now);
             self.players.clear();
-            self.me = Some(Me { actor, seen: now, since: now, pos, health, max_health, alive, first_person: false, sneaking: false, distance: 0.0, armor: [None; 4], pitch: 0.0, yaw: 0.0, speed: 0.0, day: 0.0, time: 0.0, offhand: false, hurt, hurt_at: -99.0, materials, jumped_at: -99.0 });
+            self.me = Some(Me {
+                actor,
+                seen: now,
+                since: now,
+                pos,
+                health,
+                max_health,
+                alive,
+                first_person: false,
+                sneaking: false,
+                distance: 0.0,
+                armor: [None; 4],
+                pitch: 0.0,
+                yaw: 0.0,
+                turned: None,
+                speed: 0.0,
+                day: 0.0,
+                time: 0.0,
+                offhand: false,
+                hurt: look.hurt.unwrap_or(0.0),
+                hurt_at: -99.0,
+                materials,
+                jumped_at: -99.0,
+                mode: look.mode,
+                top: pos[1],
+                falling_at: -99.0,
+                out_at: -99.0,
+                saved: None,
+                dying: None,
+            });
             return;
         }
         let Some(m) = &mut self.me else { return };
+        let hurt = look.hurt.unwrap_or(m.hurt);
         let struck = hurt > m.hurt + 0.5 || health < m.health - 0.01;
         if struck {
             m.hurt_at = now;
         }
-        // De casi muerto a la vida entera de golpe y justo después de un daño.
-        let fell = alive && m.alive && m.health > 0.0 && m.health <= max_health * 0.55 && health >= max_health - 0.01 && now - m.hurt_at < 1.2;
-        let died = fell || (m.alive && !alive) || (m.health > 0.0 && health <= 0.0);
         let jump = length(sub(pos, m.pos));
         if jump > 8.0 {
             m.jumped_at = now;
+        }
+        // Cuánto llevas cayendo sin parar.
+        if m.top - m.pos[1] > 8.0 {
+            m.falling_at = now;
+        }
+        if flags & flag::ON_GROUND != 0 || pos[1] > m.pos[1] + 0.01 || jump > 8.0 {
+            m.top = pos[1];
+        }
+        let playing = m.mode.is_none_or(|v| v == PLAYING);
+        if playing && look.mode.is_some_and(|v| v != PLAYING) && m.mode.is_some() {
+            m.out_at = now;
+        }
+        m.mode = look.mode.or(m.mode);
+        // Muchos servidores no matan a nadie: lo curan y lo dejan de espectador, o lo
+        // devuelven a su isla. Se nota de tres maneras. Una: de casi muerto a la vida
+        // entera de golpe, y justo después de un daño.
+        let whole = alive && health >= max_health - 0.01;
+        let cured = m.alive && m.health > 0.0 && m.health <= max_health * 0.55 && whole && now - m.hurt_at < 1.2;
+        // Dos: te sacan de la partida al recibir un golpe o al vacío. Al ganar también
+        // te sacan, pero acabas de conseguir la última baja.
+        let out = now - m.out_at < 0.3 && (now - m.hurt_at < 0.35 || now - m.falling_at < 0.5) && now - self.combat.kill.at > 1.0;
+        // Tres: caías al vacío y estás arriba, entero. Una perla hace daño al llegar.
+        if playing && jump > 8.0 && pos[1] > m.pos[1] + 4.0 && now - m.falling_at < 0.5 {
+            m.saved = Some(now);
+        }
+        let back = m.saved.is_some_and(|at| now - at > 0.35);
+        if back {
+            m.saved = None;
+        }
+        let fell = (cured || out || (back && whole)) && now - self.died > 2.0;
+        let died = fell || (m.alive && !alive) || (m.health > 0.0 && health <= 0.0);
+        if fell {
+            m.dying = Some(now);
+        }
+        // Se dice cuando ya te han dejado donde te vayan a dejar: si no, el efecto se
+        // queda en el fondo del vacío.
+        if m.dying.is_some_and(|at| now - at > 0.25) {
+            m.dying = None;
+            self.combat.fell += 1;
+        }
+        if died {
+            self.died = now;
+            self.moved = self.moved.filter(|at| now - at > 1.0);
         }
         // Reaparecer tras morir también es un viaje, pero en la misma partida.
         if jump > 60.0 && now - self.died > 15.0 {
@@ -477,21 +745,39 @@ impl World {
             self.fight(now);
             self.events.push(Event::Hurt);
         }
-        if fell {
-            self.combat.fell += 1;
-        }
         if died {
-            self.died = now;
             self.combat.combo = 0;
             self.events.push(Event::Died);
+            // Lo que les pase a partir de ahora ya no es cosa tuya.
+            for p in &mut self.players {
+                p.mine = p.mine.min(now - (CREDIT - 2.0));
+            }
         }
+    }
+
+    /// Hacia dónde miras, ahora y en el paso anterior. En primera persona el juego lo
+    /// pone todo a cero mientras te dibuja, un milisegundo de cada fotograma: los ceros
+    /// solo valen si duran, que es cuando de verdad miras justo al sur.
+    fn turned(&mut self, now: f64, turn: [f32; 4]) {
+        let Some(m) = &mut self.me else { return };
+        if turn == [0.0; 4] {
+            if now - *m.turned.get_or_insert(-99.0) < BLANK {
+                return;
+            }
+        } else {
+            m.turned = Some(now);
+        }
+        [m.pitch, m.yaw, ..] = turn;
     }
 
     /// Lo que solo se sabe de ti.
     pub fn local(&mut self, now: f64, a: &[f32]) {
         let [pitch, yaw, first, second, ground, _vertical, day, time, offhand, ..] = *a else { return };
         let Some(m) = self.me.as_mut().filter(|m| now - m.seen < 2.0) else { return };
-        (m.pitch, m.yaw, m.speed, m.day, m.time) = (pitch, yaw, ground, day, time);
+        if m.turned.is_none() {
+            (m.pitch, m.yaw) = (pitch, yaw);
+        }
+        (m.speed, m.day, m.time) = (ground, day, time);
         m.offhand = offhand > 0.0;
         let (first, second) = (first.max(0.0) as u32, second.max(0.0) as u32);
         let worn = [first % 1024, first / 1024, second % 1024, second / 1024];
@@ -505,25 +791,33 @@ impl World {
         self.combat.fight = Some((start, now));
     }
 
-    /// Alguien acaba de recibir un golpe: ¿ha sido tuyo?
-    fn struck(&mut self, now: f64, i: usize) {
-        let Some(m) = &self.me else { return };
-        if now - self.combat.click_at > CLICK {
-            return;
+    /// A qué distancia le has dado, si ese golpe es tuyo.
+    fn mine(&self, now: f64, i: usize) -> Option<f32> {
+        if self.combat.exact {
+            let p = &self.players[i];
+            return (now - p.attacked <= ANSWER).then_some(p.reached);
         }
-        let eyes = [m.pos[0], m.pos[1] + EYES, m.pos[2]];
-        let look = direction(m.pitch, m.yaw);
-        let p = &self.players[i];
+        let m = self.me.as_ref().filter(|_| now - self.combat.click_at <= CLICK)?;
+        let (eyes, look, p) = (m.eyes(), direction(m.pitch, m.yaw), &self.players[i]);
         let distance = reach(eyes, look, p.pos);
-        if distance > NEAR {
-            return;
-        }
         // Mirando hacia él: con lag puede haberse movido, así que el margen es amplio.
         let to = sub([p.pos[0], p.pos[1] + 1.0, p.pos[2]], eyes);
         let ahead = (to[0] * look[0] + to[1] * look[1] + to[2] * look[2]) / length(to).max(0.1);
-        if m.first_person && ahead < 0.55 && distance > 1.0 {
+        let away = distance > NEAR || (m.first_person && ahead < 0.55 && distance > 1.0);
+        (!away).then_some(distance)
+    }
+
+    /// Alguien acaba de recibir un golpe.
+    fn struck(&mut self, now: f64, i: usize) {
+        let Some(distance) = self.mine(now, i) else {
+            // Se lo ha dado otro después que tú: si cae pronto, aún es de los dos.
+            let near = |o: &Player| o.actor != self.players[i].actor && o.alive && now - o.seen < 0.5 && length(sub(o.pos, self.players[i].pos)) < 4.5;
+            if self.players.iter().any(near) {
+                let p = &mut self.players[i];
+                p.mine = p.mine.min(now - (CREDIT - 2.5));
+            }
             return;
-        }
+        };
         let c = &mut self.combat;
         if now - c.hit_at > 8.0 {
             c.hits = 0;
@@ -532,16 +826,52 @@ impl World {
         c.combo = if now - c.hit_at > 3.0 { 1 } else { c.combo + 1 };
         c.hits += 1;
         c.hit_at = now;
-        c.reach = Some((distance, now));
-        c.target = Some(p.actor);
+        c.target = Some(self.players[i].actor);
         self.players[i].mine = now;
-        self.combat.strike = Kill { serial: self.combat.strike.serial + 1, at: now, pos: self.players[i].pos };
+        // Si el juego cuenta los ataques, este ya se ha visto.
+        if !c.exact {
+            c.reach = Some((distance, now));
+            if let Some(at) = self.me.as_ref().map(|m| seen_at(m, aimed(m, self.players[i].pos))) {
+                self.strike(now, i, at);
+            }
+        }
         self.fight(now);
         self.events.push(Event::Hit);
     }
 
-    fn killed(&mut self, now: f64, pos: [f32; 3], i: usize) {
-        self.players[i].mine = -99.0;
+    /// `by` acaba de atacar a `actor` y le da en `at`: lo dice el juego. Si eres tú, se
+    /// ve ya, sin esperar a que el servidor lo cuente.
+    pub fn attacked(&mut self, now: f64, by: usize, actor: usize, at: Option<[f32; 3]>) {
+        // En un mundo tuyo el servidor está en el mismo juego y también ataca por ti.
+        let Some(m) = self.me.as_ref().filter(|m| m.actor == by) else { return };
+        self.combat.exact = true;
+        let Some(i) = self.players.iter().position(|p| p.actor == actor) else { return };
+        let to = at.map(|at| sub(at, m.eyes())).filter(|to| (0.01..8.0).contains(&length(*to)));
+        let (way, near) = to.map_or_else(|| aimed(m, self.players[i].pos), |to| (to.map(|v| v / length(to)), length(to)));
+        let seen = seen_at(m, (way, near));
+        let p = &mut self.players[i];
+        (p.attacked, p.reached) = (now, near);
+        (self.combat.target, self.combat.reach) = (Some(actor), Some((near, now)));
+        self.strike(now, i, seen);
+    }
+
+    /// Enseña un golpe a ese jugador.
+    fn strike(&mut self, now: f64, i: usize, (pos, size): ([f32; 3], f32)) {
+        if now - self.players[i].shown < EVERY {
+            return;
+        }
+        self.players[i].shown = now;
+        let c = &mut self.combat;
+        (c.strike, c.strike_at) = (Strike { serial: c.strike.serial + 1, pos, size }, now);
+        self.events.push(Event::Strike);
+    }
+
+    fn killed(&mut self, now: f64, mut pos: [f32; 3], i: usize) {
+        (self.players[i].mine, self.players[i].attacked) = (-99.0, -99.0);
+        // Quien cae al vacío muere muy abajo: se ve por donde cayó, no en el fondo.
+        if let Some(m) = &self.me {
+            pos[1] = pos[1].max(m.pos[1] - 5.0);
+        }
         let c = &mut self.combat;
         c.kills += 1;
         c.best = c.best.max(c.kills);
@@ -558,6 +888,15 @@ impl World {
         }
     }
 
+    /// Y como si hubieras dado un golpe ahí.
+    #[cfg(feature = "dev")]
+    pub fn pretend_hit(&mut self, offset: [f32; 3]) {
+        if let Some(m) = &self.me {
+            let pos = std::array::from_fn(|i| m.pos[i] + offset[i]);
+            self.combat.strike = Strike { serial: self.combat.strike.serial + 1, pos, size: 1.0 };
+        }
+    }
+
     /// Una vez por fotograma: quién ha desaparecido.
     pub fn tick(&mut self, now: f64) {
         if self.combat.combo > 0 && now - self.combat.hit_at > 3.0 {
@@ -567,12 +906,34 @@ impl World {
             self.players.retain(|p| now - p.seen < 10.0);
             return;
         };
-        let (eyes, look) = ([m.pos[0], m.pos[1] + EYES, m.pos[2]], direction(m.pitch, m.yaw));
-        // Si tú también has saltado de sitio, es un cambio de mapa y no una baja.
-        let still = now - m.jumped_at > 2.0 && m.alive;
-        let (mut fallen, sees_all) = (Vec::new(), self.sees_all);
+        let (eyes, look, here) = (m.eyes(), direction(m.pitch, m.yaw), m.pos);
+        let (still, sees_all, told, all) = (self.still(now), self.sees_all, self.sends_health, self.players.len());
+        // Si se van todos a la vez no es que hayan caído: ha acabado la partida.
+        let left: Vec<f64> = self.players.iter().filter_map(|p| p.gone).collect();
+        let together = |at: f64| (left.iter().filter(|t| (*t - at).abs() < 0.3).count(), all);
+        let mut fallen = Vec::new();
         for (i, p) in self.players.iter_mut().enumerate() {
+            if let Some((at, from)) = p.jumped.filter(|j| now - j.0 > 0.35) {
+                p.jumped = None;
+                if still && !p.pearl(at, told || p.real || p.written.is_some()) {
+                    fallen.push((i, from, DOUBT));
+                    continue;
+                }
+            }
+            if let Some(at) = p.gone {
+                // Quien se aleja mucho también deja de estar.
+                let near = f32::hypot(p.pos[0] - here[0], p.pos[2] - here[2]) < 40.0;
+                if still && near && now - at > LATE && !matches!(together(at), (3.., _) | (2, 2)) {
+                    fallen.push((i, p.pos, CREDIT));
+                }
+                continue;
+            }
             if now - p.seen < 0.12 {
+                continue;
+            }
+            // Si el juego dice que sigue ahí, sigue: no lo miras o lo tapa algo.
+            if now - p.looked < 0.3 {
+                p.missing = None;
                 continue;
             }
             // Detrás de la cámara no se dibuja a nadie: ahí no se sabe nada.
@@ -584,16 +945,13 @@ impl World {
             }
             let since = *p.missing.get_or_insert(now);
             if now - since > 0.25 && still {
-                fallen.push((i, p.pos));
+                fallen.push((i, p.pos, DOUBT));
             }
         }
-        for (i, pos) in fallen {
-            self.leaves(i);
-            if now - self.players[i].mine < CREDIT {
-                self.killed(now, pos, i);
-            }
+        for (i, pos, credit) in fallen {
+            self.falls(now, i, pos, credit);
         }
-        self.players.retain(|p| now - p.seen < 10.0 && p.missing.is_none_or(|t| now - t < 0.3));
+        self.players.retain(|p| now - p.seen < 10.0 && p.gone.is_none_or(|t| now - t <= LATE) && p.missing.is_none_or(|t| now - t < 0.3));
     }
 
     /// Parte de tus clics que han acertado en esta pelea.
@@ -608,7 +966,7 @@ impl World {
 
     /// Distancia desde tus ojos a un jugador.
     pub fn distance_to(&self, p: &Player) -> f32 {
-        self.me.as_ref().map_or(0.0, |m| reach([m.pos[0], m.pos[1] + EYES, m.pos[2]], direction(m.pitch, m.yaw), p.pos))
+        self.me.as_ref().map_or(0.0, |m| reach(m.eyes(), direction(m.pitch, m.yaw), p.pos))
     }
 }
 
@@ -631,6 +989,18 @@ pub fn set_value(what: u32, v: Option<[f32; 4]>) {
     }
 }
 
+/// Mira hacia dónde miras. No puede ser cuando llama el pack: es justo cuando el
+/// juego te está dibujando y lo tiene a cero.
+pub fn glance() {
+    with(|w| {
+        let now = crate::now();
+        let me = w.me.as_ref().filter(|m| now - m.seen < 0.5).and_then(|m| Who::of(m.actor));
+        if let Some(turn) = me.and_then(parts::turn) {
+            w.turned(now, turn);
+        }
+    });
+}
+
 pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
     let index = |i: usize| a.get(i).map_or(usize::MAX, |v| *v as usize);
     match which {
@@ -641,31 +1011,36 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
             } else if a.len() > 8 {
                 crate::dev::RAW.lock().unwrap_or_else(|e| e.into_inner()).insert(actor, a.to_vec());
             }
-            let plate = with(|w| {
-                let now = crate::now();
-                let plate = w.player(now, actor, a);
+            let flags = a.get(channel::FLAGS).map_or(0, |f| *f as u32);
+            let mine = a.first().is_some_and(|l| *l != 0.0) && flags & (flag::UI | flag::DOLL | flag::MAP) == 0;
+            let (plate, kills, hurt) = with(|w| {
+                let (now, who) = (crate::now(), Who::of(actor));
+                let look = who.filter(|_| mine || w.due(now, actor, a.get(channel::FAR).copied().unwrap_or(0.0))).and_then(parts::look);
+                let plate = w.player(now, actor, a, who, look);
                 if w.unread(now, actor) {
                     w.tagged(now, actor, super::tags::of(actor).unwrap_or_default());
                 }
-                (plate, w.combat.kill.serial)
+                (plate, w.combat.kill.serial, w.me.as_ref().map_or(0.0, |m| m.hurt))
             });
-            if let [local, x, y, z, .., ] = *a
-                && local != 0.0
+            if let [_, x, y, z, ..] = *a
+                && mine
             {
-                let flags = a.get(7).map_or(0, |f| *f as u32);
-                if flags & (flag::UI | flag::DOLL | flag::MAP) == 0 {
-                    super::pet::see(actor, a, [x, y - EYES, z], flags, plate.1);
-                }
+                super::pet::see(actor, a, [x, y - EYES, z], flags, kills, hurt);
+                super::swirls::see(actor, flags & flag::FIRST_PERSON != 0);
             }
-            plate.0
+            plate
         }
         channel::LOCAL => {
             // Es tu jugador, y estamos en el hilo del juego que lo prepara.
             unsafe { super::hands::see(actor) };
             super::effects::see(actor);
             super::crowd::me(actor);
-            with(|w| w.local(crate::now(), a));
-            0.0
+            with(|w| {
+                let now = crate::now();
+                w.local(now, a);
+                w.unseen(now, parts::look);
+                w.me.as_ref().map_or(0.0, |m| m.hurt)
+            })
         }
         channel::EQUIPPED => {
             let on = EQUIPPED.get(index(0)).map_or(0, |v| v.load(Ordering::Relaxed));
@@ -682,14 +1057,16 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
         channel::VALUE => VALUES.get(index(0)).and_then(|v| v.get(index(1))).map_or(0.0, |v| f32::from_bits(v.load(Ordering::Relaxed))),
         channel::POSE => super::pet::pose(index(0)),
         channel::KILL | channel::HIT => with(|w| {
-            let k = if which == channel::KILL { w.combat.kill } else { w.combat.strike };
-            let Some(m) = &w.me else { return 0.0 };
+            let (c, Some(m)) = (&w.combat, &w.me) else { return 0.0 };
+            let (serial, pos) = if which == channel::KILL { (c.kill.serial, c.kill.pos) } else { (c.strike.serial, c.strike.pos) };
             match index(0) {
                 // Después de la primera nunca vuelve a 0.
-                0 => looped(k.serial),
-                // Los pies del rival desde tus ojos, con los ejes del mundo.
-                i @ 1..=3 => k.pos[i - 1] - m.pos[i - 1] - if i == 2 { EYES } else { 0.0 },
-                4 if which == channel::KILL => looped(w.combat.fell),
+                0 => looped(serial),
+                // Desde tus ojos, con los ejes del mundo.
+                i @ 1..=3 => pos[i - 1] - m.pos[i - 1] - if i == 2 { EYES } else { 0.0 },
+                4 if which == channel::KILL => looped(c.fell),
+                4 => c.strike.size,
+                5 => m.yaw,
                 _ => 0.0,
             }
         }),
@@ -713,6 +1090,8 @@ mod tests {
         w: World,
         t: f64,
         clicks: u64,
+        /// Se puede mirar lo que el juego sabe de cada uno.
+        known: bool,
     }
 
     #[derive(Clone)]
@@ -722,24 +1101,49 @@ mod tests {
         health: f32,
         hurt: f32,
         flags: u32,
+        mode: i32,
+    }
+    impl Peer {
+        fn who(&self) -> Who {
+            parts::tests::who(self.actor as u32)
+        }
+        fn look(&self) -> Look {
+            Look { here: true, hurt: Some(self.hurt), mode: Some(self.mode), eyes: Some([self.pos[0], self.pos[1] + EYES, self.pos[2]]) }
+        }
     }
 
     fn peer(actor: usize, z: f32) -> Peer {
-        Peer { actor, pos: [0.0, 64.0, z], health: 20.0, hurt: 0.0, flags: flag::ALIVE }
+        Peer { actor, pos: [0.0, 64.0, z], health: 20.0, hurt: 0.0, flags: flag::ALIVE, mode: PLAYING }
     }
 
     impl Stage {
         fn new() -> Self {
-            Stage { w: World::default(), t: 100.0, clicks: 0 }
+            Stage { w: World::default(), t: 100.0, clicks: 0, known: true }
         }
 
         fn frame_at(&mut self, yaw: f32, me: &Peer, peers: &[Peer]) -> Vec<f32> {
+            self.frame(yaw, me, peers, &[])
+        }
+
+        /// `hidden` están en el mundo, pero el juego no los dibuja.
+        fn frame(&mut self, yaw: f32, me: &Peer, peers: &[Peer], hidden: &[Peer]) -> Vec<f32> {
             self.t += DT;
-            let send = |local: f32, p: &Peer| [local, p.pos[0], p.pos[1] + EYES, p.pos[2], p.health, 20.0, p.hurt, p.flags as f32, 0.0, length(sub(p.pos, me.pos)), 0.0, 0.0];
-            self.w.player(self.t, me.actor, &send(1.0, me));
-            self.w.local(self.t, &[0.0, yaw, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-            let out = peers.iter().map(|p| self.w.player(self.t, p.actor, &send(0.0, p))).collect();
-            self.w.tick(self.t);
+            let (t, known, w) = (self.t, self.known, &mut self.w);
+            let mut send = |local: f32, p: &Peer| {
+                let a = [local, p.pos[0], p.pos[1] + EYES, p.pos[2], p.health, 20.0, p.flags as f32, 0.0, length(sub(p.pos, me.pos)), 0.0, 0.0];
+                w.player(t, p.actor, &a, known.then(|| p.who()), known.then(|| p.look()))
+            };
+            send(1.0, me);
+            let out = peers.iter().map(|p| send(0.0, p)).collect();
+            // Lo que dice el pack solo vale si no se puede mirar.
+            w.local(t, &[0.0, if known { yaw + 180.0 } else { yaw }, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            if known {
+                w.turned(t, [0.0, yaw, 0.0, yaw]);
+                // Y así está mientras te dibuja.
+                w.turned(t, [0.0; 4]);
+            }
+            w.unseen(t, |who| Some(peers.iter().chain(hidden).find(|p| p.who() == who).map_or(Look::default(), |p| p.look())));
+            w.tick(t);
             out
         }
 
@@ -767,8 +1171,11 @@ mod tests {
         far.hurt = 10.0;
         s.frames(3, &me(), &[near.clone(), far.clone()]);
         assert_eq!(s.w.combat.combo, 1);
-        assert_eq!(s.w.events, [Event::Hit]);
-        assert_eq!((s.w.combat.strike.serial, s.w.combat.strike.pos), (1, [0.0, 64.0, 3.0]));
+        assert_eq!(s.w.events, [Event::Strike, Event::Hit]);
+        // Se ve delante de su cuerpo, y a la altura a la que miras.
+        let strike = s.w.combat.strike;
+        assert_eq!((strike.serial, strike.size), (1, 1.0));
+        assert!(length(sub(strike.pos, [0.0, 64.0 + EYES - CHEST, 2.5])) < 1e-3, "{strike:?}");
         let (reach, _) = s.w.combat.reach.unwrap();
         // De los ojos al borde de su caja: 3 − 0,3.
         assert!((reach - 2.7).abs() < 0.05, "{reach}");
@@ -778,6 +1185,77 @@ mod tests {
         near.hurt = 10.0;
         s.frames(3, &me(), &[near, far]);
         assert_eq!(s.w.combat.combo, 1);
+    }
+
+    /// El juego dice a quién atacas: cada golpe se ve al momento, lo cuente o no el
+    /// servidor, y el daño que llega después no lo repite.
+    #[test]
+    fn every_attack_is_seen_at_once() {
+        let mut s = Stage::new();
+        let (mut p, other) = (peer(2, 3.0), peer(3, 4.0));
+        let at = Some([0.1, 65.0, 2.7]);
+        s.frames(10, &me(), &[p.clone(), other.clone()]);
+        for n in 1..=5 {
+            s.w.attacked(s.t, 1, 2, at);
+            assert_eq!(s.w.combat.strike.serial, n);
+            // El servidor solo cuenta uno, y tarda en decirlo.
+            s.frames(6, &me(), &[p.clone(), other.clone()]);
+            p.hurt = if n == 1 { 10.0 } else { (p.hurt - 1.0).max(0.0) };
+            s.frames(6, &me(), &[p.clone(), other.clone()]);
+            assert_eq!((s.w.combat.strike.serial, s.w.combat.combo, s.w.combat.hits), (n, 1, 1));
+        }
+        assert_eq!(s.w.events.iter().filter(|e| **e == Event::Strike).count(), 5);
+        // Donde le das, un poco hacia ti.
+        let (strike, eyes) = (s.w.combat.strike, [0.0, 64.0 + EYES, 0.0]);
+        let (to, want) = (sub([strike.pos[0], strike.pos[1] + CHEST * strike.size, strike.pos[2]], eyes), sub(at.unwrap(), eyes));
+        assert!((length(want) - length(to) - 0.2).abs() < 1e-3 && (to[0] / to[2] - want[0] / want[2]).abs() < 1e-3, "{to:?}");
+        assert!((s.w.combat.reach.unwrap().0 - length(want)).abs() < 1e-4);
+        // Con un autoclick, diez por segundo.
+        s.frames(60, &me(), &[p.clone(), other.clone()]);
+        let before = s.w.combat.strike.serial;
+        for _ in 0..60 {
+            s.w.attacked(s.t, 1, 2, at);
+            s.frames(1, &me(), &[p.clone(), other.clone()]);
+        }
+        assert!((9..=10).contains(&(s.w.combat.strike.serial - before)), "{}", s.w.combat.strike.serial - before);
+        // Lo que hace otro, o a algo que no es un jugador, no se ve.
+        let before = s.w.combat.strike.serial;
+        s.frames(60, &me(), &[p.clone(), other.clone()]);
+        s.w.attacked(s.t, 3, 2, at);
+        s.w.attacked(s.t, 1, 44, at);
+        s.click();
+        p.hurt = 10.0;
+        s.frames(5, &me(), &[p, other]);
+        assert_eq!((s.w.combat.strike.serial, s.w.combat.hits), (before, 1));
+    }
+
+    /// Lo matas de un golpe y el servidor lo quita antes de contarlo.
+    #[test]
+    fn a_kill_that_the_server_never_counts_as_a_hit() {
+        for wait in [2, 200] {
+            let (mut s, p) = (Stage::new(), peer(2, 3.0));
+            s.frames(10, &me(), &[p.clone()]);
+            s.w.attacked(s.t, 1, 2, Some([0.0, 65.0, 2.7]));
+            s.frames(wait, &me(), &[p.clone()]);
+            s.frames(60, &me(), &[]);
+            assert_eq!(s.w.combat.kills, u32::from(wait < 90), "{wait}");
+        }
+    }
+
+    #[test]
+    fn the_look_is_not_lost_while_the_game_draws_you() {
+        let mut s = Stage::new();
+        let look = |s: &Stage| s.w.me.as_ref().map(|m| (m.pitch, m.yaw)).unwrap();
+        s.frame_at(-45.0, &me(), &[]);
+        for _ in 0..30 {
+            s.frame_at(-45.0, &me(), &[]);
+            assert_eq!(look(&s), (0.0, -45.0));
+        }
+        // Te han puesto mirando justo al sur: se nota en un momento.
+        s.frames(4, &me(), &[]);
+        assert_eq!(look(&s), (0.0, -45.0));
+        s.frames(4, &me(), &[]);
+        assert_eq!(look(&s), (0.0, 0.0));
     }
 
     #[test]
@@ -808,41 +1286,104 @@ mod tests {
     fn hit(s: &mut Stage, p: &mut Peer) {
         s.click();
         p.hurt = 10.0;
+        // Sin poder mirar, solo se nota por la vida.
+        p.health -= f32::from(u8::from(!s.known));
         s.frames(2, &me(), &[p.clone()]);
         p.hurt = 0.0;
         s.frames(12, &me(), &[p.clone()]);
     }
 
+    /// Has golpeado a alguien que tienes delante.
+    fn fighting(known: bool) -> (Stage, Peer) {
+        let (mut s, mut p) = (Stage::new(), peer(2, 3.0));
+        s.known = known;
+        s.frames(5, &me(), &[p.clone()]);
+        hit(&mut s, &mut p);
+        assert_eq!(s.w.combat.combo, 1);
+        (s, p)
+    }
+
     #[test]
     fn every_way_of_dying_on_a_server_counts_once() {
-        // Muere de verdad.
-        let mut s = Stage::new();
-        let mut p = peer(2, 3.0);
-        s.frames(5, &me(), &[p.clone()]);
-        hit(&mut s, &mut p);
-        p.health = 0.0;
-        p.flags = 0;
-        s.frames(80, &me(), &[p.clone()]);
-        s.frames(80, &me(), &[]);
-        assert_eq!((s.w.combat.kills, s.w.combat.kill.serial), (1, 1));
-        assert_eq!(s.w.combat.kill.pos, [0.0, 64.0, 3.0]);
-        // El servidor lo borra.
-        let mut s = Stage::new();
-        let mut p = peer(2, 3.0);
-        s.frames(5, &me(), &[p.clone()]);
-        hit(&mut s, &mut p);
-        s.frames(60, &me(), &[]);
-        assert_eq!(s.w.combat.kills, 1);
-        // Lo manda lejos (reaparece o pasa a espectador).
-        let mut s = Stage::new();
-        let mut p = peer(2, 3.0);
-        s.frames(5, &me(), &[p.clone()]);
-        hit(&mut s, &mut p);
-        p.pos = [300.0, 90.0, 10.0];
+        for known in [true, false] {
+            // Muere de verdad.
+            let (mut s, mut p) = fighting(known);
+            p.health = 0.0;
+            p.flags = 0;
+            s.frames(80, &me(), &[p.clone()]);
+            s.frames(80, &me(), &[]);
+            assert_eq!((s.w.combat.kills, s.w.combat.kill.serial), (1, 1));
+            assert_eq!(s.w.combat.kill.pos, [0.0, 64.0, 3.0]);
+            // El servidor lo borra.
+            let (mut s, _) = fighting(known);
+            s.frames(60, &me(), &[]);
+            assert_eq!(s.w.combat.kills, 1);
+            // Lo manda lejos (reaparece o pasa a espectador).
+            let (mut s, mut p) = fighting(known);
+            p.pos = [300.0, 90.0, 10.0];
+            p.health = 20.0;
+            s.frames(60, &me(), &[p]);
+            assert_eq!(s.w.combat.kills, 1);
+            // La baja se recuerda donde estaba, no donde aparece.
+            assert_eq!(s.w.combat.kill.pos, [0.0, 64.0, 3.0]);
+        }
+        // Lo deja en la partida, pero de espectador.
+        let (mut s, mut p) = fighting(true);
+        p.mode = 6;
         s.frames(60, &me(), &[p]);
         assert_eq!(s.w.combat.kills, 1);
-        // La baja se recuerda donde estaba, no donde aparece.
-        assert_eq!(s.w.combat.kill.pos, [0.0, 64.0, 3.0]);
+    }
+
+    /// Lo tiras al vacío y te giras: cae durante segundos, y el juego ya no lo
+    /// dibuja cuando muere.
+    #[test]
+    fn a_long_fall_is_yours_too() {
+        let (mut s, mut p) = fighting(true);
+        for _ in 0..360 {
+            p.pos[1] -= 0.3;
+            s.frame(180.0, &me(), &[], &[p.clone()]);
+        }
+        assert_eq!(s.w.combat.kills, 0);
+        for _ in 0..30 {
+            s.frame(180.0, &me(), &[], &[]);
+        }
+        assert_eq!(s.w.combat.kills, 1);
+        // Se ve por donde cayó, no allí abajo.
+        assert_eq!(s.w.combat.kill.pos, [0.0, 59.0, 3.0]);
+    }
+
+    #[test]
+    fn a_wall_a_pearl_or_the_end_is_not_a_kill() {
+        // Se aleja y se mete detrás de una pared: no se dibuja, pero ahí sigue.
+        let (mut s, mut p) = fighting(true);
+        for _ in 0..240 {
+            p.pos[2] = (p.pos[2] + 0.1).min(12.0);
+            s.frame(0.0, &me(), &[], &[p.clone()]);
+        }
+        s.frames(60, &me(), &[p]);
+        assert_eq!(s.w.combat.kills, 0);
+        // Se escapa con una perla, que le hace daño al llegar.
+        let (mut s, mut p) = fighting(true);
+        s.frames(20, &me(), &[p.clone()]);
+        (p.pos, p.hurt, p.health) = ([0.0, 70.0, 30.0], 10.0, 15.0);
+        s.frames(60, &me(), &[p]);
+        assert_eq!(s.w.combat.kills, 0);
+        // Acaba la partida y se van todos a la vez.
+        let (mut s, p) = fighting(true);
+        let all = [p, peer(3, 8.0), peer(4, 9.0)];
+        s.frames(5, &me(), &all);
+        s.frames(60, &me(), &[]);
+        assert_eq!(s.w.combat.kills, 0);
+        // Otra criatura ocupa el sitio del que se ha ido: ese sí ha caído.
+        let (mut s, _) = fighting(true);
+        let other = Peer { pos: [9.0, 64.0, 9.0], ..peer(2, 0.0) };
+        let a = [0.0, 9.0, 64.0 + EYES, 9.0, 20.0, 20.0, other.flags as f32, 0.0, 12.0, 0.0, 0.0];
+        s.w.player(s.t + DT, 2, &a, Some(parts::tests::who(99)), Some(other.look()));
+        assert_eq!((s.w.combat.kills, s.w.players.len()), (1, 1));
+    }
+
+    fn fell(s: &Stage) -> (u32, usize) {
+        (s.w.combat.fell, s.w.events.iter().filter(|e| **e == Event::Died).count())
     }
 
     #[test]
@@ -851,16 +1392,91 @@ mod tests {
         let mut s = Stage::new();
         s.frames(5, &me(), &[]);
         s.frames(10, &Peer { hurt: 10.0, ..low.clone() }, &[]);
-        assert_eq!(s.w.combat.fell, 0);
-        s.frames(5, &me(), &[]);
-        assert_eq!((s.w.combat.fell, s.w.events.iter().filter(|e| **e == Event::Died).count()), (1, 1));
+        assert_eq!(fell(&s), (0, 0));
+        s.frames(30, &me(), &[]);
+        assert_eq!(fell(&s), (1, 1));
         // Ganar un duelo y volver curado a la sala no es morir.
         let mut s = Stage::new();
         s.frames(5, &me(), &[]);
         s.frames(10, &Peer { hurt: 10.0, ..low.clone() }, &[]);
         s.frames(180, &low, &[]);
+        s.frames(30, &me(), &[]);
+        assert_eq!(fell(&s), (0, 0));
+        // El último golpe te quita más de media vida: solo se nota en que te sacan.
+        let mut s = Stage::new();
         s.frames(5, &me(), &[]);
-        assert_eq!(s.w.combat.fell, 0);
+        let out = Peer { hurt: 10.0, mode: 2, ..me() };
+        s.frames(30, &out, &[]);
+        assert_eq!(fell(&s), (1, 1));
+        s.frames(300, &Peer { hurt: 0.0, ..out }, &[]);
+        assert_eq!(fell(&s), (1, 1));
+        // Te sacan porque has ganado: acabas de conseguir la última baja.
+        let (mut s, _) = fighting(true);
+        s.frames(15, &me(), &[]);
+        assert_eq!(s.w.combat.kills, 1);
+        s.frames(30, &Peer { hurt: 10.0, mode: 2, ..me() }, &[]);
+        assert_eq!(fell(&s), (0, 0));
+    }
+
+    /// Caes de tu isla. `then` es lo que hace el servidor contigo.
+    fn void(mode: i32, then: &[(usize, Peer)]) -> Stage {
+        let mut s = Stage::new();
+        let mut p = Peer { flags: flag::ALIVE | flag::FIRST_PERSON | flag::ON_GROUND, mode, ..me() };
+        s.frames(60, &p, &[]);
+        p.flags &= !flag::ON_GROUND;
+        for i in 0..150 {
+            // El juego te mueve veinte veces por segundo, y dibuja sesenta.
+            p.pos[1] -= if i % 3 == 0 { 1.2 } else { 0.0 };
+            s.frames(1, &p, &[]);
+        }
+        assert_eq!(fell(&s), (0, 0));
+        for (n, now) in then {
+            let pos = if now.pos == me().pos { p.pos } else { now.pos };
+            s.frames(*n, &Peer { pos, ..now.clone() }, &[]);
+        }
+        s
+    }
+
+    #[test]
+    fn the_void_kills_you_too() {
+        let up = |health: f32, mode: i32| Peer { pos: [40.0, 90.0, 5.0], health, mode, ..me() };
+        // Primero te saca y luego te sube. El efecto espera a que estés arriba.
+        let s = void(PLAYING, &[(13, Peer { health: 15.0, mode: 2, ..me() })]);
+        assert_eq!(fell(&s), (0, 1));
+        let s = void(PLAYING, &[(13, Peer { health: 15.0, mode: 2, ..me() }), (60, up(20.0, 2))]);
+        assert_eq!(fell(&s), (1, 1));
+        // Todo a la vez.
+        assert_eq!(fell(&void(PLAYING, &[(60, up(20.0, 2))])), (1, 1));
+        // Te devuelve a tu isla y sigues jugando.
+        assert_eq!(fell(&void(PLAYING, &[(60, up(20.0, PLAYING))])), (1, 1));
+        // Te salvas con una perla.
+        assert_eq!(fell(&void(PLAYING, &[(60, Peer { hurt: 10.0, ..up(15.0, PLAYING) })])), (0, 0));
+        // En la sala de espera te suben sin más.
+        assert_eq!(fell(&void(2, &[(60, up(20.0, 2))])), (0, 0));
+    }
+
+    /// De lejos o pegado a él, el golpe sale entre los dos, dentro de lo que ves y
+    /// ocupando en la pantalla más o menos lo mismo.
+    #[test]
+    fn a_hit_is_always_in_sight() {
+        for (x, z) in [(0.0, 3.0), (0.4, 2.0), (0.0, 1.0), (0.3, 0.6), (0.0, 0.2), (1.2, 2.4), (-0.7, 1.1)] {
+            for sneak in [0, flag::SNEAKING] {
+                let mut s = Stage::new();
+                let me = Peer { flags: me().flags | sneak, ..me() };
+                let mut p = Peer { pos: [x, 64.0, z], ..peer(2, 0.0) };
+                s.frames(5, &me, &[p.clone()]);
+                s.click();
+                p.hurt = 10.0;
+                s.frames(1, &me, &[p.clone()]);
+                let (hit, eyes) = (s.w.combat.strike, s.w.me.as_ref().unwrap().eyes());
+                assert_eq!(hit.serial, 1, "{x} {z}");
+                let to = sub([hit.pos[0], hit.pos[1] + CHEST * hit.size, hit.pos[2]], eyes);
+                let (far, body) = (length(to), reach(eyes, to.map(|v| v / length(to)), p.pos));
+                assert!(to[2] / far > 0.75, "{x} {z}: a un lado, {to:?}");
+                assert!(far < body || body < 0.5, "{x} {z}: dentro del cuerpo, {far} y {body}");
+                assert!(hit.size <= 1.0 && (hit.size / far - 1.0 / 2.4).abs() < 0.09, "{x} {z}: {hit:?} a {far}");
+            }
+        }
     }
 
     #[test]
@@ -871,14 +1487,13 @@ mod tests {
     #[test]
     fn losing_sight_or_changing_map_is_not_a_kill() {
         // Te giras: deja de dibujarse, pero sigue vivo.
-        let mut s = Stage::new();
-        let mut p = peer(2, 3.0);
-        s.frames(5, &me(), &[p.clone()]);
-        hit(&mut s, &mut p);
-        for _ in 0..60 {
-            s.frame_at(180.0, &me(), &[]);
+        for known in [true, false] {
+            let (mut s, p) = fighting(known);
+            for _ in 0..60 {
+                s.frame(180.0, &me(), &[], &[p.clone()]);
+            }
+            assert_eq!(s.w.combat.kills, 0);
         }
-        assert_eq!(s.w.combat.kills, 0);
         // Acaba la partida y te llevan a otro sitio.
         let mut s = Stage::new();
         let mut p = peer(2, 3.0);
@@ -1079,7 +1694,7 @@ mod tests {
         let mut w = World::default();
         // Casco de cuero, peto de netherita, sin pantalón, botas de cobre.
         let armor = 1.0 + 8.0 * 16.0 + 9.0 * 4096.0;
-        w.player(1.0, 1, &[1.0, 0.0, 0.0, 0.0, 20.0, 20.0, 0.0, flag::ALIVE as f32, 0.0, 0.0, armor, 0.0]);
+        w.player(1.0, 1, &[1.0, 0.0, 0.0, 0.0, 20.0, 20.0, flag::ALIVE as f32, 0.0, 0.0, armor, 0.0], None, None);
         w.local(1.0, &[0.0, 0.0, 12.0 + 300.0 * 1024.0, 7.0 * 1024.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
         let m = w.me.unwrap();
         assert!(m.offhand);

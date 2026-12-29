@@ -7,7 +7,7 @@ use super::*;
 
 /// La vista previa: tú y dos bloques y pico de estela.
 const fn trail(id: &'static str, name: &'static str, parts: fn() -> Vec<Emit>) -> Spark {
-    Spark { id, name, lasts: 0.0, peak: 0.0, room: [3.6, 2.6], front: 0.0, parts }
+    Spark { id, name, lasts: 0.0, peak: 0.0, room: [3.6, 2.6], near: false, parts }
 }
 pub static ALL: &[Spark] = &[
     trail("trail-fire", "Fuego", fire),

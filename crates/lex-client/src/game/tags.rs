@@ -11,7 +11,7 @@ use super::memory::{read, text};
 /// Dónde tiene cada jugador los datos que manda el servidor.
 static AT: AtomicU32 = AtomicU32::new(0);
 /// Los números de los dos textos, que son los del propio protocolo del juego, y a
-/// qué distancia está el texto dentro de cada dato.
+/// qué distancia está lo que dice dentro de cada dato.
 const NAME: usize = 4;
 pub const BELOW: usize = 84;
 const TEXT: usize = 0x10;
@@ -28,6 +28,19 @@ pub struct Tag {
 
 pub fn install(at: u32) {
     AT.store(at, Ordering::Relaxed);
+}
+
+/// Dónde está uno de los datos que no son texto, si es lo que se espera.
+pub fn item(actor: usize, which: usize, kind: u8) -> Option<usize> {
+    let at = AT.load(Ordering::Relaxed) as usize;
+    if at == 0 {
+        return None;
+    }
+    let [first, end] = read::<[usize; 2]>(read::<usize>(actor + at)?)?;
+    (end.checked_sub(first)? / 8 > which).then_some(())?;
+    let one: usize = read(first + which * 8)?;
+    let [head] = read::<[u32; 1]>(one + 8)?;
+    (head as u8 == kind && (head >> 16) as usize == which).then_some(one + TEXT)
 }
 
 pub fn of(actor: usize) -> Option<Tag> {

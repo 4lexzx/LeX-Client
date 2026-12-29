@@ -56,7 +56,7 @@ pub fn trace(a: &[f32]) {
         t.0 -= 1;
         let v = |i: usize| a.get(i).map_or(0.0, |v| f64::from(*v));
         let p = |i: usize| f64::from(crate::game::pet::pose(i));
-        t.1.push([crate::now(), v(1), v(2), v(3), v(8), v(11), p(0), p(2), p(3)]);
+        t.1.push([crate::now(), v(1), v(2), v(3), v(lex_core::channel::BODY), v(lex_core::channel::LIFE), p(0), p(2), p(3)]);
     }
 }
 
@@ -176,6 +176,8 @@ fn run(line: &str, dir: &Path) -> String {
         }
         "rueda" => _ = gameinput::FAKE_MOVE.2.fetch_add(number(0) as i64 * 120, Ordering::Relaxed),
         "boton" => {
+            // De verdad llega también como mensaje, y ese es el que se cuenta.
+            window::click(number(0) as u32 == 2);
             gameinput::FAKE_BUTTONS.store(number(0) as u32, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis((number(1) as u64).max(60)));
             gameinput::FAKE_BUTTONS.store(0, Ordering::Relaxed);
@@ -398,6 +400,7 @@ fn run(line: &str, dir: &Path) -> String {
             *crate::game::pet::ACT.lock().unwrap_or_else(|e| e.into_inner()) = all.into_iter().find(|a| Some(&format!("{a:?}").as_str()) == rest.first());
         }
         "baja" => crate::game::world::with(|w| w.pretend_kill(crate::now(), [number(0) as f32, number(1) as f32, number(2) as f32])),
+        "golpe" => crate::game::world::with(|w| w.pretend_hit([number(0) as f32, number(1) as f32, number(2) as f32])),
         _ => return format!("orden desconocida: {line}"),
     }
     name.into()

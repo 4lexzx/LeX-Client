@@ -969,6 +969,47 @@ pub fn spot(screen: Rect, m: &Module, part: Option<usize>, size: Vec2, d: &HudDa
     pos2(x.clamp(screen.left(), (screen.right() - size.x).max(screen.left())), bar.bottom() - size.y).round()
 }
 
+/// Un elemento que nadie ha movido y cae encima de otro se va al hueco libre más
+/// cercano. `taken`: lo que ocupa el propio juego. Dice si lo ha movido.
+pub fn settle(p: &Painter, kit: &Kit, modules: &mut [Module], i: usize, taken: &[Rect], screen: Rect, base: f32) -> bool {
+    let mut d = HudData::sample(0.0);
+    // Con unos cuantos efectos a la vez también tiene que caber.
+    d.effects.extend_from_within(..2);
+    let m = &modules[i];
+    if m.home != Some(m.place) || parts(m) != [None] {
+        return false;
+    }
+    let Some(size) = measure(p, kit, m, None, &d, base) else { return false };
+    let mut busy = taken.to_vec();
+    for o in modules.iter().enumerate().filter(|(j, o)| *j != i && o.enabled && o.is_hud()).map(|(_, o)| o) {
+        busy.extend(parts(o).into_iter().filter_map(|part| {
+            let size = measure(p, kit, o, part, &d, base)?;
+            Some(Rect::from_min_size(spot(screen, o, part, size, &d, base), size))
+        }));
+    }
+    let Some(at) = clear(&busy, screen, corner(screen, m.place, size), size, 6.0 * base) else { return false };
+    let free = (screen.size() - size).max(Vec2::splat(1.0));
+    modules[i].place = [((at.x - screen.left()) / free.x).clamp(0.0, 1.0), ((at.y - screen.top()) / free.y).clamp(0.0, 1.0)];
+    true
+}
+
+/// La esquina libre más cercana a `from` para algo de ese tamaño. `None` si donde
+/// está no estorba o no cabe en ningún sitio.
+fn clear(busy: &[Rect], screen: Rect, from: Pos2, size: Vec2, gap: f32) -> Option<Pos2> {
+    if !busy.iter().any(|b| b.intersects(Rect::from_min_size(from, size))) {
+        return None;
+    }
+    let free = |at: Pos2| {
+        let r = Rect::from_min_size(at, size);
+        screen.expand(0.5).contains_rect(r) && !busy.iter().any(|b| b.expand(gap - 0.5).intersects(r))
+    };
+    let beside = |from: f32, len: f32, ends: fn(&Rect) -> [f32; 2]| -> Vec<f32> { std::iter::once(from).chain(busy.iter().map(ends).flat_map(|[a, b]| [a - gap - len, b + gap])).collect() };
+    let (xs, ys) = (beside(from.x, size.x, |b| [b.left(), b.right()]), beside(from.y, size.y, |b| [b.top(), b.bottom()]));
+    // Antes arriba o abajo que hacia un lado: así sigue pegado a su borde.
+    let far = |at: &Pos2| (at.y - from.y).abs() + (at.x - from.x).abs() * 3.0;
+    xs.iter().flat_map(|x| ys.iter().map(|y| pos2(*x, *y))).filter(|at| free(*at)).min_by(|a, b| far(a).total_cmp(&far(b)))
+}
+
 /// Dibuja todo el HUD y dice dónde ha quedado cada cosa.
 pub fn draw(p: &Painter, kit: &Kit, modules: &[Module], d: &HudData, screen: Rect, base: f32) -> Vec<Placed> {
     let mut out = Vec::new();
@@ -1115,6 +1156,55 @@ mod tests {
         assert_eq!(corner(screen, [0.5, 0.0], vec2(100.0, 30.0)), pos2(910.0, 0.0));
         // Más grande que la pantalla: pegado a la esquina, nunca fuera por la izquierda.
         assert_eq!(corner(screen, [1.0, 0.5], vec2(5000.0, 30.0)).x, 0.0);
+    }
+
+    #[test]
+    fn a_new_element_leaves_room_for_the_others() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let (from, size) = (pos2(15.0, 300.0), vec2(200.0, 250.0));
+        let keys = Rect::from_min_size(pos2(8.0, 360.0), vec2(150.0, 190.0));
+        // Sin nada debajo no se mueve de su sitio.
+        assert_eq!(clear(&[], screen, from, size, 6.0), None);
+        assert_eq!(clear(&[keys.translate(vec2(0.0, 300.0))], screen, from, size, 6.0), None);
+        // Encima de las teclas, justo por arriba.
+        assert_eq!(clear(&[keys], screen, from, size, 6.0), Some(pos2(15.0, 104.0)));
+        // Si arriba también hay algo, por debajo.
+        let counter = Rect::from_min_size(pos2(15.0, 200.0), vec2(80.0, 26.0));
+        assert_eq!(clear(&[keys, counter], screen, from, size, 6.0), Some(pos2(15.0, 556.0)));
+        // Y con toda la orilla ocupada, al lado.
+        let wall = Rect::from_min_size(Pos2::ZERO, vec2(158.0, 1080.0));
+        assert_eq!(clear(&[wall], screen, from, size, 6.0), Some(pos2(164.0, 300.0)));
+        assert_eq!(clear(&[screen], screen, from, size, 6.0), None);
+    }
+
+    /// Como viene de fábrica no se pisa nada, y con las teclas donde las suele poner
+    /// la gente, los efectos se apartan de ellas.
+    #[test]
+    fn the_factory_layout_has_no_overlaps() {
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx, None, None);
+        let kit = Kit::new(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let mut seen = false;
+        // Las letras no están listas hasta el segundo fotograma.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let p = ui.painter();
+                let mut c = lex_core::Config::default();
+                let on: Vec<usize> = (0..c.modules.len()).filter(|i| c.modules[*i].enabled && c.modules[*i].is_hud()).collect();
+                let moved: Vec<usize> = on.into_iter().filter(|i| settle(p, &kit, &mut c.modules, *i, &[], screen, 1.0)).collect();
+                assert!(moved.is_empty(), "se pisan: {:?}", moved.iter().map(|i| c.modules[*i].id).collect::<Vec<_>>());
+                c.module_mut("Teclas").place = [0.0042, 0.3887];
+                let i = c.modules.iter().position(|m| m.id == "Efectos").unwrap();
+                assert!(settle(p, &kit, &mut c.modules, i, &[], screen, 1.0));
+                assert!(c.modules[i].place[0] < 0.02 && c.modules[i].place[1] < 0.3, "{:?}", c.modules[i].place);
+                // Una vez en su sitio, ahí se queda.
+                assert!(!settle(p, &kit, &mut c.modules, i, &[], screen, 1.0));
+                seen = true;
+            });
+            out.textures_delta.clear();
+        }
+        assert!(seen);
     }
 
     #[test]

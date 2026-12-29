@@ -137,6 +137,8 @@ pub struct Module {
     pub extra: Map<String, Json>,
 }
 
+const SETTLED: &str = "sitio";
+
 impl Module {
     pub fn setting(&self, name: &str) -> Option<&Setting> {
         self.settings.iter().find(|s| s.name == name)
@@ -198,6 +200,16 @@ impl Module {
         self.home.is_some()
     }
 
+    /// Ya se miró si en su sitio de fábrica caía encima de otro. Solo se mira la
+    /// primera vez que se enciende: luego manda donde lo deje cada uno.
+    pub fn settled(&self) -> bool {
+        self.extra.contains_key(SETTLED)
+    }
+
+    pub fn settle(&mut self) {
+        self.extra.insert(SETTLED.into(), true.into());
+    }
+
     pub fn reset(&mut self) {
         for s in &mut self.settings {
             s.value = s.default;
@@ -205,6 +217,7 @@ impl Module {
         self.place = self.home.unwrap_or_default();
         self.gather();
         self.extra.remove("grid");
+        self.extra.remove(SETTLED);
     }
 
     /// Los trozos sueltos vuelven a su sitio y a su tamaño de fábrica.

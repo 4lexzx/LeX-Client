@@ -4,7 +4,7 @@ use super::art::*;
 use super::*;
 
 const fn kill(id: &'static str, name: &'static str, lasts: f32, peak: f32, room: [f32; 2], parts: fn() -> Vec<Emit>) -> Spark {
-    Spark { id, name, lasts, peak, room, front: 0.0, parts }
+    Spark { id, name, lasts, peak, room, near: false, parts }
 }
 pub static ALL: &[Spark] = &[
     kill("kill-wrath", "Ira divina", 2.6, 0.17, [4.8, 6.4], wrath),

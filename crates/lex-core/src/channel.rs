@@ -9,13 +9,14 @@ pub const CARRIER: &str = "query.approx_eq";
 pub const MAGIC: f32 = 31337.25;
 /// Cambia cuando cambia lo que se dicen el paquete y el cliente. Con una mitad
 /// justa no hay redondeos al leerla.
-pub const VERSION: f32 = 0.75;
+pub const VERSION: f32 = 0.8125;
 
 /// Saludo: (`VERSION`, sello de la lista de cosméticos) → 1.
 pub const HELLO: u32 = 1;
 /// Cada jugador que se dibuja, en cada fotograma. Responde qué vida enseñar.
 pub const PLAYER: u32 = 2;
-/// Lo que solo se sabe de ti. No responde nada.
+/// Lo que solo se sabe de ti. Responde lo que te queda de estar rojo por un
+/// golpe: de 10 a 0, en medio segundo.
 pub const LOCAL: u32 = 3;
 /// (ranura, 0) → cosmético puesto + 1 (1 = ninguno, 0 = lo que traiga el pack).
 /// (ranura, 1, segundos) → qué dibujo de su animación toca.
@@ -25,9 +26,12 @@ pub const VALUE: u32 = 5;
 /// (0) → número de baja; (1, 2, 3) → dónde ha caído: sus pies, contados desde la
 /// posición que mandas tú en [`PLAYER`], con los ejes del mundo. (4) → número de
 /// muertes tuyas que el juego no cuenta como tales, o 0: en muchos servidores
-/// nadie se muere, te quitan de en medio.
+/// nadie se muere, te quitan de en medio. (5) → hacia qué lado miras, en grados: en
+/// primera persona las consultas del pack lo dan a cero.
 pub const KILL: u32 = 6;
-/// Lo mismo (0–3) con cada golpe tuyo que hace daño.
+/// Lo mismo (0–3) con cada golpe tuyo que hace daño, donde se ve: ahí tiene que
+/// estar el suelo del efecto. (4) → a qué tamaño: de cerca, más pequeño, para que
+/// ocupe siempre lo mismo en la pantalla.
 pub const HIT: u32 = 7;
 /// (cuál) → un valor de la postura de tu mascota.
 pub const POSE: u32 = 8;
@@ -50,14 +54,13 @@ pub mod flag {
 }
 
 /// Lo que manda [`PLAYER`], en este orden.
-pub const PLAYER_ARGS: [&str; 12] = [
+pub const PLAYER_ARGS: [&str; 11] = [
     "query.is_local_player",
     "query.position(0)",
     "query.position(1)",
     "query.position(2)",
     "query.health",
     "query.max_health",
-    "query.hurt_time",
     // Ver `flag`.
     "query.is_in_ui + (variable.is_paperdoll ?? 0) * 2 + (variable.is_first_person ?? 0) * 4 + (variable.map_face_icon ?? 0) * 8 + query.is_invisible * 16 + query.is_sneaking * 32 + query.is_alive * 64 + query.is_on_ground * 128",
     "query.body_y_rotation",
@@ -70,8 +73,10 @@ pub const PLAYER_ARGS: [&str; 12] = [
 /// Lo que manda [`LOCAL`], en este orden. Nada de esto puede dar error: el juego
 /// apunta cada uno en su registro, en cada fotograma, y eso lo frena todo.
 pub const LOCAL_ARGS: [&str; 9] = [
-    "query.camera_rotation(0)",
-    "query.camera_rotation(1)",
+    // Hacia dónde miras, por si no se puede leer del juego. `camera_rotation` no
+    // vale: con un jugador siempre da cero.
+    "query.target_x_rotation",
+    "query.target_y_rotation + query.body_y_rotation",
     // Desgaste de dos piezas por número.
     "query.armor_damage_slot(0) + query.armor_damage_slot(1) * 1024",
     "query.armor_damage_slot(2) + query.armor_damage_slot(3) * 1024",
@@ -104,10 +109,12 @@ pub mod value {
     pub const COUNT: usize = 7;
 }
 
-/// En [`PLAYER_ARGS`], hacia dónde mira el cuerpo y el reloj, que cuenta también
-/// la parte de tic que ya ha pasado.
-pub const BODY: usize = 8;
-pub const LIFE: usize = 11;
+/// En [`PLAYER_ARGS`]: las marcas, hacia dónde mira el cuerpo, lo lejos que está de
+/// la cámara y el reloj, que cuenta también la parte de tic que ya ha pasado.
+pub const FLAGS: usize = 6;
+pub const BODY: usize = 7;
+pub const FAR: usize = 8;
+pub const LIFE: usize = 10;
 
 /// Escribe una consulta del canal en el idioma del pack.
 pub fn ask(channel: u32, args: &[&str]) -> String {

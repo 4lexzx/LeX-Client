@@ -118,7 +118,9 @@ impl Show {
             When::Swim
         } else if !ground {
             When::Air
-        } else if d.speed > 0.6 && !d.sneak {
+        } else if d.sneak {
+            When::Low
+        } else if d.speed > 0.6 {
             When::Run
         } else {
             When::Still
@@ -226,7 +228,8 @@ impl Show {
     /// la derecha +X.
     pub fn sprites(&mut self, view: View, out: &mut Vec<Sprite>) {
         let [right, up, deep] = view.axes();
-        let front = deep.map(|v| v * -self.spark.front * PIXELS);
+        // Lo que se ve en la cara, por delante del muñeco.
+        let front = deep.map(|v| if self.spark.near { v * -0.45 * PIXELS } else { 0.0 });
         let bits = std::mem::take(&mut self.bits);
         for b in &bits {
             self.load(b);

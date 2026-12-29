@@ -18,7 +18,7 @@ pub mod show;
 mod trails;
 
 pub use deaths::ALL as DEATHS;
-pub use hits::ALL as HITS;
+pub use hits::{ALL as HITS, CHEST};
 pub use kills::ALL as KILLS;
 pub use trails::ALL as TRAILS;
 
@@ -31,16 +31,18 @@ pub struct Spark {
     pub peak: f32,
     /// Ancho y alto que ocupa, en bloques.
     pub room: [f32; 2],
-    /// Cuánto se acerca a quien mira, para que el cuerpo no lo tape.
-    pub front: f32,
+    /// Se ve en la cara: su tamaño lo dice quien lo lanza ([`NEAR`]).
+    pub near: bool,
     parts: fn() -> Vec<Emit>,
 }
 
 /// Cuándo salen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum When {
-    /// Quieto o agachado: poca cosa.
+    /// Quieto: poca cosa.
     Still,
+    /// Agachado: a ras de suelo, que con tus ojos lo tienes en la cara.
+    Low,
     /// Andando o corriendo por el suelo.
     Run,
     /// Saltando, cayendo o volando.
@@ -53,7 +55,7 @@ pub enum When {
 }
 impl When {
     /// Las de las estelas.
-    pub const WALKS: [When; 5] = [When::Still, When::Run, When::Air, When::Leap, When::Swim];
+    pub const WALKS: [When; 6] = [When::Still, When::Run, When::Air, When::Leap, When::Swim, When::Low];
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -121,8 +123,22 @@ pub struct Emit {
 pub const EYES: f32 = 1.62;
 /// La hoja de dibujos, en el pack.
 pub const SHEET: &str = "textures/lex/sparks";
-/// Dónde ha pasado, contado desde ti: lo deja escrito quien lanza el efecto.
+/// Dónde ha pasado, contado desde ti y con los ejes del juego ([`axes`]): lo deja
+/// escrito quien lanza el efecto.
 pub const SPOT: [&str; 3] = ["variable.lex_kx", "variable.lex_ky", "variable.lex_kz"];
+/// A qué tamaño, en los que lo cambian: 1 es el suyo.
+pub const NEAR: &str = "variable.lex_ks";
+
+/// Hasta dónde suben las de una estela con uno quieto y agachado: por debajo de sus
+/// ojos, que están a [`EYES`] y a 1,31.
+const HIGH: f32 = 1.15;
+const LOW: f32 = 0.6;
+
+/// De como se escriben aquí (delante, arriba, derecha) a los ejes del juego, que
+/// cuenta hacia la derecha, hacia arriba y hacia atrás.
+fn axes([ahead, up, right]: &[M; 3]) -> [M; 3] {
+    [right.clone(), up.clone(), ahead * -1.0]
+}
 
 // --- con qué se escriben ---
 
@@ -362,15 +378,35 @@ impl Emit {
         self.frame(r(i) * (n - 0.01))
     }
 
+    /// Que ninguna suba de ahí, en bloques desde los pies. Lo que brota del suelo se
+    /// queda en él.
+    fn under(mut self, most: f32) -> Emit {
+        let high = |m: &M| show::range(m)[1];
+        let (mut up, mut top, mut going) = (0.0, 0.0f32, high(&self.speed) * high(&self.way[1]));
+        let (pull, drag, dt) = (high(&self.pull), show::range(&self.drag)[0], high(&self.life) / 60.0);
+        for _ in 0..60 {
+            going += (pull - going * drag) * dt;
+            up += going * dt;
+            top = top.max(up);
+        }
+        let k = most / (high(&self.from[1]) + top);
+        if self.facing != Facing::Upright && (0.0..1.0).contains(&k) {
+            (self.from[1], self.speed, self.pull) = (&self.from[1] * k, &self.speed * k, &self.pull * k);
+        }
+        self
+    }
+
     /// Puede salir directamente de ti; si no, hace falta algo que se quede
     /// quieto donde ha pasado y la suelte a su hora.
     pub fn direct(&self) -> bool {
         self.when != When::Once || (self.wait <= 0.0 && self.path.is_none() && !matches!(self.rate, Rate::During(..)))
     }
 
-    /// El archivo del juego.
-    pub fn json(&self, name: &str) -> Value {
+    /// El archivo del juego. `near`: todas sus distancias y tamaños se multiplican por
+    /// lo que diga quien lo lanza.
+    pub fn json(&self, name: &str, near: bool) -> Value {
         let text = |m: &M| if let M::N(v) = m { json!((*v * 1000.0).round() / 1000.0) } else { json!(m.to_string()) };
+        let scaled = |m: &M| if near && !m.is_zero() { M::E(NEAR.into(), 2) * m } else { m.clone() };
         let three = |v: &[M; 3]| Value::Array(v.iter().map(text).collect());
         let mut c = Map::new();
         let mut put = |k: &str, v: Value| c.insert(format!("minecraft:{k}"), v);
@@ -390,19 +426,19 @@ impl Emit {
             }
         }
         // Lo tuyo se cuenta desde los ojos; lo que pasa en otro sitio, desde allí.
-        let mut from = self.from.clone();
+        let mut from = axes(&self.from);
         if self.when != When::Once {
             from[1] = &from[1] - EYES;
         } else if self.direct() {
-            from = std::array::from_fn(|i| M::E(SPOT[i].into(), 2) + &from[i]);
+            from = std::array::from_fn(|i| M::E(SPOT[i].into(), 2) + &scaled(&from[i]));
         }
         let still = [M::N(0.0), M::N(0.0), M::N(0.0)];
-        put("emitter_shape_point", json!({ "offset": three(if self.path.is_some() { &still } else { &from }), "direction": three(&self.way) }));
-        put("particle_initial_speed", text(&self.speed));
+        put("emitter_shape_point", json!({ "offset": three(if self.path.is_some() { &still } else { &from }), "direction": three(&axes(&self.way)) }));
+        put("particle_initial_speed", text(&scaled(&self.speed)));
         put("particle_lifetime_expression", json!({ "max_lifetime": text(&self.life) }));
         let spins = !(self.spin[0].is_zero() && self.spin[1].is_zero());
         if let Some(path) = &self.path {
-            let mut path = path.clone();
+            let mut path = axes(path);
             if self.when != When::Once {
                 path[1] = &path[1] - EYES;
             }
@@ -415,7 +451,7 @@ impl Emit {
             if spins {
                 put("particle_initial_spin", json!({ "rotation": text(&self.spin[0]), "rotation_rate": text(&self.spin[1]) }));
             }
-            put("particle_motion_dynamic", json!({ "linear_acceleration": [0, text(&self.pull), 0], "linear_drag_coefficient": text(&self.drag) }));
+            put("particle_motion_dynamic", json!({ "linear_acceleration": [0, text(&scaled(&self.pull)), 0], "linear_drag_coefficient": text(&self.drag) }));
         }
         if let Some([bounce, rub]) = self.lands {
             put("particle_motion_collision", json!({ "coefficient_of_restitution": bounce, "collision_drag": rub, "collision_radius": 0.05 }));
@@ -440,7 +476,7 @@ impl Emit {
             Facing::Flat => "emitter_transform_xz",
         };
         // El juego cuenta el tamaño desde el centro: la mitad.
-        put("particle_appearance_billboard", json!({ "size": [text(&(&self.size[0] * 0.5)), text(&(&self.size[1] * 0.5))], "facing_camera_mode": facing, "uv": uv }));
+        put("particle_appearance_billboard", json!({ "size": self.size.each_ref().map(|v| text(&scaled(&(v * 0.5)))), "facing_camera_mode": facing, "uv": uv }));
         if self.tint.iter().any(|m| *m != M::N(1.0)) {
             put("particle_appearance_tinting", json!({ "color": self.tint.iter().map(text).collect::<Vec<_>>() }));
         }
@@ -508,13 +544,20 @@ pub struct File {
 
 impl Spark {
     pub fn parts(&self) -> Vec<Emit> {
-        (self.parts)()
+        let parts = (self.parts)();
+        if self.lasts > 0.0 {
+            return parts;
+        }
+        // Quieto y agachado estás en medio de tu estela: que no te suba a la cara.
+        let still = |p: &Emit| p.when == When::Still;
+        let low: Vec<Emit> = parts.iter().filter(|p| still(p)).map(|p| Emit { when: When::Low, ..p.clone() }.under(LOW)).collect();
+        parts.into_iter().map(|p| if still(&p) { p.under(HIGH) } else { p }).chain(low).collect()
     }
     /// Todos sus archivos, con nombres que nadie más usa.
     pub fn files(&self) -> Vec<File> {
         let key = self.id.replace('-', "_");
         let parts = self.parts();
-        let mut out: Vec<File> = parts.iter().enumerate().map(|(i, p)| File { name: format!("lex:{key}_{i}"), when: p.when, yours: p.direct(), json: p.json(&format!("lex:{key}_{i}")) }).collect();
+        let mut out: Vec<File> = parts.iter().enumerate().map(|(i, p)| File { name: format!("lex:{key}_{i}"), when: p.when, yours: p.direct(), json: p.json(&format!("lex:{key}_{i}"), self.near) }).collect();
         // Lo que tarda o se mueve por su cuenta cuelga de una partícula que no se
         // ve y que se queda quieta donde ha pasado.
         let late: Vec<(usize, &Emit)> = parts.iter().enumerate().filter(|p| !p.1.direct()).collect();
@@ -563,7 +606,7 @@ mod tests {
         TRAILS.iter().chain(HITS).chain(KILLS).chain(DEATHS)
     }
     /// Lo único que existe dentro de una partícula.
-    const KNOWN: [&str; 14] = [
+    const KNOWN: [&str; 15] = [
         "variable.particle_age",
         "variable.particle_lifetime",
         "variable.particle_random_1",
@@ -578,6 +621,7 @@ mod tests {
         SPOT[0],
         SPOT[1],
         SPOT[2],
+        NEAR,
     ];
     /// Las fórmulas de un archivo.
     fn formulas(j: &Value, out: &mut Vec<String>) {
@@ -623,6 +667,8 @@ mod tests {
                 }
                 for k in 0..6u32 {
                     let (mut names, mut values) = (Names::default(), Values::default());
+                    // El tamaño con que se lanza cambia los que se ven en la cara.
+                    let k_near = if spark.near { crate::paint::chance(14, k as i32, 5) * 0.98 } else { 1.0 };
                     for (i, n) in KNOWN.iter().enumerate() {
                         // La edad, siempre por debajo de lo que vive.
                         let v = crate::paint::chance(i as i32, k as i32, 5);
@@ -635,24 +681,27 @@ mod tests {
                     };
                     let (from, way) = (&get("emitter_shape_point")["offset"], &get("emitter_shape_point")["direction"]);
                     let fixed = p.path.is_some();
+                    // El juego cuenta hacia la derecha, hacia arriba y hacia atrás.
+                    let turned = |v: &[M; 3]| [v[2].clone(), v[1].clone(), M::N(0.0) - &v[0]];
+                    let (p_from, p_way, p_path) = (turned(&p.from), turned(&p.way), p.path.as_ref().map(turned));
                     for i in 0..3 {
                         let eyes = if i == 1 && p.when != When::Once { -EYES } else { 0.0 };
                         let there = if p.when == When::Once && p.direct() { crate::paint::chance(11 + i as i32, k as i32, 5) * 0.98 } else { 0.0 };
                         if fixed {
-                            same("camino", &get("particle_motion_parametric")["relative_position"][i], &p.path.as_ref().unwrap()[i], eyes, 1.0);
+                            same("camino", &get("particle_motion_parametric")["relative_position"][i], &p_path.as_ref().unwrap()[i], eyes, 1.0);
                         } else {
-                            same("sitio", &from[i], &p.from[i], eyes + there, 1.0);
+                            same("sitio", &from[i], &p_from[i], eyes + there / k_near, k_near);
                         }
-                        same("dirección", &way[i], &p.way[i], 0.0, 1.0);
+                        same("dirección", &way[i], &p_way[i], 0.0, 1.0);
                     }
-                    same("velocidad", get("particle_initial_speed"), &p.speed, 0.0, 1.0);
+                    same("velocidad", get("particle_initial_speed"), &p.speed, 0.0, k_near);
                     same("vida", &get("particle_lifetime_expression")["max_lifetime"], &p.life, 0.0, 1.0);
                     let look = get("particle_appearance_billboard");
                     for i in 0..2 {
-                        same("tamaño", &look["size"][i], &p.size[i], 0.0, 0.5);
+                        same("tamaño", &look["size"][i], &p.size[i], 0.0, 0.5 * k_near);
                     }
                     if !fixed {
-                        same("caída", &get("particle_motion_dynamic")["linear_acceleration"][1], &p.pull, 0.0, 1.0);
+                        same("caída", &get("particle_motion_dynamic")["linear_acceleration"][1], &p.pull, 0.0, k_near);
                         same("freno", &get("particle_motion_dynamic")["linear_drag_coefficient"], &p.drag, 0.0, 1.0);
                     }
                     if !get("particle_appearance_tinting").is_null() {
@@ -669,6 +718,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Lo que se ve en la cara sale entero de quien lo lanza: a lo que cuelga de otra
+    /// partícula no le llega el tamaño.
+    #[test]
+    fn what_changes_size_depends_on_nobody() {
+        for spark in all().filter(|s| s.near) {
+            assert!(spark.parts().iter().all(|p| p.direct() && p.facing != Facing::Flat), "{}", spark.id);
+        }
+        assert!(HITS.iter().all(|s| s.near));
     }
 
     /// Lo que cuelga de otra partícula sale a su hora, y todo lo que sale existe.
@@ -713,6 +772,28 @@ mod tests {
                     assert!(show.clock < spark.lasts + 0.2 || show.alive() == 0, "{}: quedan {} al acabar", spark.id, show.alive());
                 }
                 assert!(at_peak > 1 && seen <= most, "{}: {at_peak} en su mejor momento, {seen} como mucho", spark.id);
+            }
+        }
+    }
+
+    /// Quieto y agachado, con tus ojos estás en medio de tu estela: no te sube a la
+    /// cara, y agachado la tienes más baja.
+    #[test]
+    fn a_trail_stays_below_your_eyes() {
+        for spark in TRAILS {
+            for (sneak, eyes) in [(false, EYES), (true, 1.31)] {
+                let mut show = Show::new(spark);
+                let mut highest = 0.0f32;
+                for i in 0..360 {
+                    show.walk(1.0 / 60.0, crate::stage::Doing { sneak, ..Default::default() }, 0.0);
+                    if i % 6 == 0 {
+                        let mut out = Vec::new();
+                        show.sprites(crate::draw::View { yaw: 0.0, pitch: 0.0, center: [0.0; 3], zoom: 1.0 }, &mut out);
+                        highest = out.iter().flat_map(|s| s.corners.map(|c| c[1])).fold(highest, f32::max);
+                    }
+                }
+                let highest = highest / crate::pets::rig::PIXELS;
+                assert!(highest > 0.1 && highest < eyes - 0.12, "{} {}: sube a {highest:.2}", spark.id, if sneak { "agachado" } else { "quieto" });
             }
         }
     }

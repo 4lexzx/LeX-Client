@@ -4,7 +4,7 @@ use super::art::*;
 use super::*;
 
 const fn hit(id: &'static str, name: &'static str, lasts: f32, peak: f32, parts: fn() -> Vec<Emit>) -> Spark {
-    Spark { id, name, lasts, peak, room: [2.6, 2.6], front: 0.45, parts }
+    Spark { id, name, lasts, peak, room: [2.6, 2.6], near: true, parts }
 }
 pub static ALL: &[Spark] = &[
     hit("hit-impact", "Impacto", 0.6, 0.08, impact),
@@ -19,8 +19,8 @@ pub static ALL: &[Spark] = &[
     hit("hit-daze", "Aturdido", 0.95, 0.45, daze),
 ];
 
-/// A la altura del pecho.
-const CHEST: f32 = 1.15;
+/// A la altura del pecho: lo que hay del suelo del efecto al sitio del golpe.
+pub const CHEST: f32 = 1.15;
 fn chest() -> [M; 3] {
     at(0.0, CHEST, 0.0)
 }
@@ -44,8 +44,8 @@ fn impact() -> Vec<Emit> {
 fn slash() -> Vec<Emit> {
     vec![
         emit(&SLASH).life(0.27).from(chest()).spin(e(1) * 50.0 - 55.0, 0.0).wide(2.1),
-        // De vuelta, cruzado.
-        emit(&SLASH).wait(0.09).life(0.24).from(chest()).spin(e(1) * 50.0 + 195.0, 0.0).wide(1.8),
+        // De vuelta, cruzado: tarda un poco en verse.
+        emit(&SLASH).life(0.33).from(chest()).spin(e(1) * 50.0 + 195.0, 0.0).wide(clamp((age() - 0.09) * 200.0, 0.0, 1.0) * 1.8).frame(clamp((age() - 0.09) * (SLASH.frames as f32 / 0.24), 0.0, SLASH.frames as f32 - 0.1)),
         emit(&FLARE).glow().life(0.13).from(chest()).spin(45.0, 0.0).wide(1.15).tint(0x8FC4FF),
         flash(0x5AA8FF, 1.9, 0.16, CHEST),
         bits(&STAR4, 7, 4.5).glow().pull(-2.0).wide(mid(4, 0.14, 0.26)).tint(0xCFEBFF),
@@ -63,8 +63,8 @@ fn claws() -> Vec<Emit> {
 }
 fn bolt() -> Vec<Emit> {
     vec![
-        flash(0x4FA6FF, 2.8, 0.16, CHEST),
-        emit(&BOLT).upright().life(0.2).from(at(0.0, 1.75, 0.0)).size(0.62, 2.6),
+        flash(0x4FA6FF, 2.8, 0.2, CHEST),
+        emit(&BOLT).upright().life(0.28).from(at(0.0, 1.75, 0.0)).size(0.62, 2.6),
         // Le recorre el cuerpo.
         emit(&ARC).burst(6).looped(26.0).life(mid(4, 0.14, 0.42)).from(at(wide(1, 0.4), mid(2, 0.2, 1.9), wide(3, 0.4))).spin(r(4) * 360.0, 0.0).wide(mid(3, 0.3, 0.56)),
         bits(&DOT, 20, 7.0).glow().wide(mid(4, 0.04, 0.075)).shift(0xFFFFFF, 0x2A7BFF),
@@ -76,7 +76,6 @@ fn blood() -> Vec<Emit> {
         emit(&SPLAT).any(4).life(0.24).from(chest()).spin(e(1) * 360.0, 0.0).wide(grow(0.7, 1.5, 3.0)).alpha(fade(0.0, 0.5)),
         bits(&BLOOD, 24, 6.0).any(4).life(mid(4, 0.45, 0.8)).pull(-14.0).lands(0.0, 14.0).wide(mid(3, 0.09, 0.19)),
         emit(&SMOKE).burst(4).life(0.4).from(chest()).fly(all_around(), 1.6).drag(3.0).wide(grow(0.4, 1.0, 2.0)).tint(0x9A0E18).alpha(fade(0.0, 0.8) * 0.6),
-        emit(&SPLAT).flat().any(4).life(0.8).from(at(0.0, 0.05, 0.0)).wide(grow(0.3, 1.1, 5.0)).alpha(fade(0.0, 0.5)),
     ]
 }
 fn skull() -> Vec<Emit> {
@@ -123,15 +122,10 @@ fn pixels() -> Vec<Emit> {
     ]
 }
 fn daze() -> Vec<Emit> {
-    let round = |n: u32, art: &'static Art, wide: f32| {
-        let a = r(1) * 0.0 + floor(r(2) * n as f32) * (360.0 / n as f32) + age() * 400.0;
-        emit(art).looped(12.0).life(0.95).path(at(cos(&a) * 0.5, 2.08 + sin(age() * 700.0 + r(3) * 360.0) * 0.05, sin(&a) * 0.5)).wide(wide).alpha(fade(0.06, 0.2))
-    };
     vec![
-        emit(&BURST).life(0.24).from(at(0.0, 1.62, 0.0)).spin(e(1) * 360.0, 0.0).wide(1.1),
-        round(6, &STAR, 0.36).burst(6),
-        round(9, &STAR4, 0.17).burst(9).glow().tint(0xFFE070),
-        emit(&RING).flat().glow().frame(4.0).life(0.95).from(at(0.0, 2.08, 0.0)).wide(1.5).tint(0xFFC040).alpha(fade(0.1, 0.3) * 0.5),
+        emit(&BURST).life(0.24).from(at(0.0, 1.3, 0.0)).spin(e(1) * 360.0, 0.0).wide(1.1),
+        // Las estrellas dan vueltas alrededor de la cabeza.
+        emit(&DIZZY).looped(15.0).life(0.95).from(at(0.0, 1.62, 0.0)).wide(1.5).alpha(fade(0.06, 0.2)),
         bits(&CRIT, 6, 4.5).wide(0.2),
     ]
 }
