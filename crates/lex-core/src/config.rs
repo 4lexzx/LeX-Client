@@ -138,6 +138,19 @@ impl Config {
                 }
             }
         }
+        self.renew_glint();
+    }
+
+    /// El brillo de encantamiento venía de fábrica igual que el del juego, y
+    /// encenderlo no se notaba. A quien no lo haya tocado le llega el de ahora.
+    fn renew_glint(&mut self) {
+        const OLD: Color = Color::rgb(255, 79, 217);
+        let glint = self.module_mut("Brillo de encantamiento");
+        if glint.color("Color") == OLD && !glint.on("Color propio") && glint.float("Fuerza") == 1.0 {
+            for s in glint.settings.iter_mut().filter(|s| s.name.starts_with("Color")) {
+                s.value = s.default;
+            }
+        }
     }
 
     pub fn to_json(&self) -> Json {
@@ -324,6 +337,21 @@ mod tests {
         // Y en adelante manda el nombre nuevo.
         c.module_mut("Sin mareos").enabled = false;
         assert!(!Config::from_json(c.to_json()).module("Sin mareos").enabled);
+    }
+
+    #[test]
+    fn an_untouched_glint_starts_to_show() {
+        let with = |settings: Json| Config::from_json(json!({ "modules": { "Brillo de encantamiento": { "enabled": true, "settings": settings } } }));
+        let old = with(json!({ "Fuerza": 1.0, "Color propio": false, "Color": 0xFFFF4FD9u32, "Velocidad": 0.5 }));
+        let new = Config::default();
+        let look = |c: &Config| (c.module("Brillo de encantamiento").on("Color propio"), c.module("Brillo de encantamiento").color("Color"));
+        assert_eq!(look(&old), look(&new));
+        assert!(look(&new).0);
+        // Lo que se haya elegido se respeta, también quitarle el color después.
+        assert!(!look(&with(json!({ "Fuerza": 0.5, "Color propio": false, "Color": 0xFFFF4FD9u32 }))).0);
+        let mut c = old;
+        c.module_mut("Brillo de encantamiento").set("Color propio", Value::Bool(false));
+        assert!(!look(&Config::from_json(c.to_json())).0);
     }
 
     #[test]
