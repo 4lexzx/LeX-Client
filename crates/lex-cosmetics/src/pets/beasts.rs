@@ -7,6 +7,7 @@ use super::rig::*;
 use super::{Pet, moving, pet, shines, temper};
 use crate::model::{Bone, Face, Model, Paint, Spot, V3};
 use crate::paint::{RED, Ramp, brush, chance, cloud, lit, rgb};
+use crate::wings::{Hide, Skin};
 
 const CHARCOAL: Ramp = Ramp([0x0F0F10, 0x181819, 0x232325, 0x313134, 0x4B4B50, 0x9C9CA4]);
 const GRANITE: Ramp = Ramp([0x4A4B4F, 0x6B6C71, 0x8D8E93, 0xABACB0, 0xC9CACD, 0xF2F2F4]);
@@ -17,145 +18,259 @@ const SOUL: Ramp = Ramp([0x044A52, 0x08808A, 0x12BCC0, 0x4AEAE0, 0xAEFFF4, 0xFFF
 // --- la bestia de obsidiana ---
 
 const KILN: Beast = Beast {
-    core: [0.0, 7.2],
-    front: [4.4, 6.2],
-    hind: [-4.8, 6.0],
-    waist: [-1.4, 7.2],
-    wide: [3.2, 2.9],
-    fore: [2.9, 2.5],
-    back: [2.9, 2.4],
+    core: [0.0, 12.6],
+    front: [4.8, 11.8],
+    hind: [-5.4, 11.0],
+    waist: [-1.2, 12.6],
+    wide: [2.8, 2.6],
+    fore: [5.4, 6.0],
+    back: [5.0, 4.9],
     ankle: 1.2,
+    meta: 3.3,
     belly: 3.2,
-    stout: 1.5,
-    sole: 3.2,
-    chin: [17.4, 5.8, 2.0],
-    neck: [[4.8, 8.8], [6.0, 9.0], [7.2, 9.1], [8.4, 9.1]],
-    jaw: [10.0, 7.9],
-    tail: [-7.4, 7.6],
-    link: 2.0,
-    rise: [-10.0, -4.0, 9.0],
+    stout: 1.4,
+    sole: 4.0,
+    chin: [17.6, 11.6, 1.2],
+    neck: [[6.2, 14.7], [7.4, 15.4], [8.5, 15.9], [9.6, 16.2]],
+    jaw: [11.4, 14.8],
+    tail: [-7.6, 13.4],
+    link: 1.9,
+    rise: [-16.0, 0.0, 9.0],
     wag: 1.2,
-    size: 1.04,
+    size: 0.84,
+    elbow: 1.0,
+    prowl: 1.0,
+    spur: 1.4,
     ..PLAIN
 };
-const SLATE: Ramp = Ramp([0x100E1A, 0x1C1A2C, 0x2C2941, 0x403B5A, 0x625C7E, 0x928CAE]);
-const VEIL: Ramp = Ramp([0x1C1A2C, 0x2C2941, 0x454060, 0x5C5678, 0x787296, 0xA39DBE]);
+const ONYX: Ramp = Ramp([0x050507, 0x0B0B10, 0x13131A, 0x1E1E28, 0x353544, 0x66667E]);
 
-/// Una vuelta de placas sobre el lomo, montadas hacia atrás y con la punta clara.
-fn scutes(c: &mut Bone, at: V3, r: [f32; 2], angles: &[f32], plate: V3, tip: f32, seed: u32) {
-    for (j, &a) in angles.iter().enumerate() {
-        let (n, (s, k), (st, ct)) = (seed + j as u32 * 3, a.to_radians().sin_cos(), tip.to_radians().sin_cos());
-        let long = plate[2] * (0.9 + 0.24 * chance(j as i32, 5, seed));
-        let p = [at[0] + s * r[0], at[1] + k * r[1], at[2]];
-        tilted(c, p, [plate[0], plate[1], long], [tip, 0.0, -a], &stone(SLATE, n, 0.04));
-        let far = long * 0.6;
-        tilted(c, [p[0] + s * st * far, p[1] + k * st * far, p[2] + ct * far], [plate[0] * 0.5, plate[1] * 0.84, long * 0.42], [tip, 0.0, -a], &slab_by(SLATE, n + 1, 0.4, 0.26));
+/// Obsidiana: casi negra, cada cara partida en dos planos lisos por un corte en
+/// diagonal, y el filo de arriba más claro. `light` aclara la pieza entera.
+fn onyx(seed: u32, light: f32) -> Paint {
+    brush(move |s| {
+        let (x, y, w, h) = (s.x / 2, s.y / 2, (s.w + 1) / 2, (s.h + 1) / 2);
+        let dice = |n: i32| chance(n + s.face as i32 * 17, n * 3, seed);
+        let (u, v) = ((x as f32 + 0.5) / w as f32 - 0.5, (y as f32 + 0.5) / h as f32 - 0.5);
+        let cut = v + u * (dice(1) - 0.5) * 3.0 - (dice(2) - 0.5) * 0.6;
+        let plane = if cut < 0.0 { 0.1 } else { -0.06 } + (dice(3) - 0.5) * 0.08;
+        let rough = chance(x, y + s.face as i32 * 31, seed ^ 9);
+        let t = match s.face {
+            Face::Up if x.min(y).min(w - 1 - x).min(h - 1 - y) == 0 && w.min(h) > 2 => if rough > 0.2 { 0.7 } else { 0.55 },
+            Face::Up => 0.42 + plane,
+            Face::Down => 0.05,
+            _ if y == 0 => if rough > 0.18 { 0.7 } else { 0.52 },
+            _ if x == 0 && w > 3 => 0.4,
+            _ if y == h - 1 && h > 3 => 0.08,
+            _ => 0.22 + plane + if (cut.abs() < 0.07) && w.min(h) > 4 { 0.2 } else { 0.0 },
+        };
+        ONYX.at(t + light)
+    })
+}
+/// Una esquirla: placa ancha, punta estrecha y una mella a un lado. Nace en `p` y va
+/// hacia atrás: `a` son los grados desde lo más alto y `tip` lo que se levanta.
+fn shard(c: &mut Bone, p: V3, a: f32, tip: f32, [wide, thick, long]: V3, seed: u32) {
+    let ((s, k), (st, ct)) = (a.to_radians().sin_cos(), tip.to_radians().sin_cos());
+    let (d, side) = ([s * st, k * st, ct], [k, -s, 0.0]);
+    let at = |along: f32, off: f32| -> V3 { std::array::from_fn(|i| p[i] + d[i] * long * along + side[i] * wide * off) };
+    let hand = if chance(seed as i32, 3, 9) > 0.5 { 1.0 } else { -1.0 };
+    for (n, (along, off, w, t, l, light)) in [(0.3, 0.0, 1.0, 1.0, 0.62, 0.0), (0.66, 0.16, 0.62, 0.86, 0.46, 0.06), (0.92, 0.28, 0.32, 0.7, 0.36, 0.22), (0.68, -0.36, 0.28, 0.72, 0.3, 0.1)].into_iter().enumerate() {
+        tilted(c, at(along, off * hand), [wide * w, thick * t, long * l], [tip, 0.0, -a], &onyx(seed + n as u32, light));
     }
+}
+/// Una fila de esquirlas alrededor del cuerpo, unas más largas que otras: las de
+/// arriba, las más largas y las más tiesas.
+fn shards(c: &mut Bone, at: V3, r: [f32; 2], angles: &[f32], plate: V3, tip: f32, seed: u32) {
+    for (j, &a) in angles.iter().enumerate() {
+        let (s, k) = a.to_radians().sin_cos();
+        let (long, up) = (0.76 + 0.3 * chance(j as i32, 5, seed) + 0.2 * k.max(0.0), (chance(j as i32, 7, seed) - 0.5) * 12.0);
+        shard(c, [at[0] + s * r[0], at[1] + k * r[1], at[2]], a, tip + up, [plate[0], plate[1], plate[2] * long], seed + j as u32 * 5);
+    }
+}
+/// Una púa del lomo, echada hacia atrás.
+fn thorn(c: &mut Bone, [y, z]: [f32; 2], tall: f32, seed: u32) {
+    bar(c, [0.0, y - 0.6, z], [0.0, y + tall * 0.62, z + tall * 0.8], 0.9, 1.5, 0.0, &onyx(seed, 0.0));
+    bar(c, [0.0, y + tall * 0.55, z + tall * 0.7], [0.0, y + tall, z + tall * 1.35], 0.6, 0.8, 0.0, &onyx(seed + 1, 0.2));
 }
 
 fn obsidian() -> Model {
     let mut m = skeleton(&KILN);
-    let rock = |seed: u32, light: f32| stone(SLATE, seed, light);
-    let (dark, pale) = (slab_by(SLATE, 3, 0.2, -0.14), |seed: u32| slab_by(SLATE, seed, 0.3, 0.32));
+    let (rock, dark) = (|seed: u32| onyx(seed, 0.0), onyx(3, -0.12));
 
-    // Tronco ancho y bajo, con joroba.
+    // Pecho hondo, cruz altísima y lomo hundido.
     let c = of(&mut m, "petCuerpo");
-    c.block([0.0, 7.6, -2.2], [8.0, 6.4, 8.6], &rock(11, 0.0));
-    c.block([0.0, 6.6, -6.7], [6.2, 4.8, 1.3], &rock(12, -0.02));
-    c.block([0.0, 4.15, -2.0], [5.4, 0.9, 7.6], &dark);
-    c.block([0.0, 11.2, -3.6], [5.6, 1.7, 6.2], &rock(14, 0.04));
-    scutes(c, [0.0, 7.7, -5.0], [3.9, 4.2], &[-84.0, -50.0, -17.0, 17.0, 50.0, 84.0], [2.7, 0.8, 3.8], 20.0, 21);
-    scutes(c, [0.0, 7.8, -2.4], [4.2, 4.6], &[-66.0, -33.0, 0.0, 33.0, 66.0], [2.8, 0.8, 4.0], 17.0, 41);
-    scutes(c, [0.0, 7.7, 0.2], [4.0, 4.2], &[-50.0, -17.0, 17.0, 50.0], [2.8, 0.8, 4.0], 14.0, 61);
+    c.block([0.0, 13.2, -3.2], [6.0, 6.6, 7.4], &rock(11));
+    c.block([0.0, 17.0, -4.0], [4.4, 2.6, 5.0], &rock(12));
+    c.block([0.0, 12.6, -7.2], [4.4, 4.8, 1.4], &rock(13));
+    c.block([0.0, 12.8, 1.7], [4.6, 4.6, 4.0], &rock(14));
+    c.block([0.0, 9.85, -2.6], [3.6, 0.9, 5.6], &dark);
+    // Quilla del pecho: dos placas en punta.
+    for (y, z, w) in [(11.6, -7.9, 3.0), (10.0, -7.2, 2.4)] {
+        tilted(c, [0.0, y, z], [w, 2.4, 0.9], [-24.0, 0.0, 0.0], &rock(16));
+    }
+    // Costillas marcadas.
+    for (i, z) in [-1.6, 0.5, 2.5].into_iter().enumerate() {
+        pair(c, [2.8 - i as f32 * 0.24, 12.8, z], [0.7, 4.8 - i as f32 * 0.5, 1.1], [16.0, 0.0, 5.0], &rock(17 + i as u32));
+    }
+    shards(c, [0.0, 13.4, -5.6], [3.0, 4.9], &[-72.0, -44.0, -15.0, 15.0, 44.0, 72.0], [2.1, 0.8, 6.4], 30.0, 21);
+    shards(c, [0.0, 13.4, -2.6], [2.8, 4.7], &[-46.0, -16.0, 16.0, 46.0], [2.0, 0.8, 5.4], 20.0, 61);
+    thorn(c, [17.0, -0.6], 2.4, 81);
+    thorn(c, [15.0, 1.8], 2.0, 83);
     let c = of(&mut m, "petLomo");
-    c.block([0.0, 7.3, 4.0], [7.0, 5.8, 7.0], &rock(31, 0.0));
-    c.block([0.0, 4.2, 3.6], [4.8, 0.8, 6.0], &dark);
-    scutes(c, [0.0, 7.4, 2.9], [3.7, 3.7], &[-66.0, -33.0, 0.0, 33.0, 66.0], [2.7, 0.8, 3.9], 13.0, 81);
-    scutes(c, [0.0, 7.4, 5.3], [3.5, 3.4], &[-50.0, -17.0, 17.0, 50.0], [2.6, 0.8, 3.7], 9.0, 101);
-    scutes(c, [0.0, 7.4, 7.3], [2.8, 2.8], &[-66.0, -33.0, 0.0, 33.0, 66.0], [2.0, 0.8, 3.2], 6.0, 121);
+    c.block([0.0, 12.9, 3.2], [4.4, 4.4, 4.8], &rock(31));
+    c.block([0.0, 13.2, 6.0], [5.6, 5.6, 4.6], &rock(32));
+    c.block([0.0, 10.2, 4.4], [3.2, 0.7, 5.0], &dark);
+    thorn(c, [14.9, 3.8], 1.9, 85);
+    thorn(c, [15.7, 6.0], 1.9, 87);
+    shards(c, [0.0, 13.2, 4.6], [2.7, 2.7], &[-74.0, -40.0, 40.0, 74.0], [2.2, 0.8, 4.2], 6.0, 101);
+    shards(c, [0.0, 13.0, 6.8], [2.6, 2.7], &[-86.0, -52.0, -18.0, 18.0, 52.0, 86.0], [2.0, 0.8, 4.0], -12.0, 131);
 
-    let arm = Limb { thigh: [3.2, 3.9], shin: [2.8, 3.0], paw: [3.7, 1.5, 4.2], claws: 3, nail: [0.75, 1.0, 1.9] };
-    limbs(&mut m, &KILN, [arm, Limb { thigh: [3.1, 4.3], shin: [2.5, 2.7], paw: [3.4, 1.5, 3.9], ..arm }], &rock(141, 0.02), &rock(143, 0.06), &pale(5));
+    // Patas largas: brazo grueso, codo atrás y una zarpa enorme.
+    let arm = Limb { thigh: [2.9, 3.6], shin: [2.1, 2.3], paw: [3.8, 1.5, 3.5], claws: 0, nail: [0.0; 3] };
+    let leg = Limb { thigh: [2.9, 4.8], shin: [2.0, 2.3], paw: [3.5, 1.4, 3.2], ..arm };
+    limbs(&mut m, &KILN, [arm, leg], &rock(141), &rock(143), &dark);
     for (i, (name, k)) in LEGS.into_iter().enumerate() {
-        // Un codo de placas y una esquirla que asoma por detrás.
-        let (hip, p) = (joint(&m, &format!("petMuslo{name}")), joint(&m, &format!("petPata{name}")));
-        tilted(of(&mut m, &format!("petMuslo{name}")), [hip[0] + 1.6 * k, hip[1] - 0.7, hip[2] + 0.2], [0.9, 3.2, 3.4], [0.0, 0.0, 7.0 * k], &rock(145 + i as u32, 0.1));
+        let (hind, n) = (i > 1, 145 + i as u32 * 9);
+        let (hip, knee) = (joint(&m, &format!("petMuslo{name}")), joint(&m, &format!("petPata{name}")));
         let c = of(&mut m, &format!("petPata{name}"));
-        c.block([p[0] + 0.2 * k, p[1] - 0.3, p[2] - 1.4], [2.4, 1.9, 0.9], &rock(149, 0.12));
-        tilted(c, [p[0], p[1] - 0.5, p[2] + 1.7], [1.3, 2.4, 0.8], [-28.0, 0.0, 0.0], &pale(151));
+        if hind {
+            c.block([knee[0], knee[1] - 0.6, knee[2] - 0.6], [2.7, 2.6, 2.4], &rock(n));
+        } else {
+            // Antebrazo que engorda hacia el codo, con su espolón y una greba mellada.
+            c.block([knee[0], knee[1] - 1.0, knee[2] + 0.2], [2.8, 3.0, 3.1], &rock(n));
+            bar(c, [knee[0], knee[1] - 0.2, knee[2] + 1.0], [knee[0] + 0.3 * k, knee[1] + 1.4, knee[2] + 3.4], 1.2, 1.2, 0.2, &rock(n + 1));
+            bar(c, [knee[0] + 0.3 * k, knee[1] + 1.2, knee[2] + 3.2], [knee[0] + 0.5 * k, knee[1] + 2.6, knee[2] + 4.5], 0.7, 0.7, 0.1, &onyx(n + 2, 0.22));
+            bar(c, [knee[0], knee[1] - 2.2, knee[2] + 1.0], [knee[0] + 0.2 * k, knee[1] - 1.3, knee[2] + 3.0], 0.8, 0.8, 0.1, &onyx(n + 3, 0.12));
+            for j in 0..4 {
+                let y = knee[1] - 1.5 - j as f32 * 1.15;
+                tilted(c, [knee[0] + 0.15 * k, y, knee[2] - 1.35], [1.8 - j as f32 * 0.16, 1.5, 0.8], [-20.0, 0.0, 0.0], &rock(n + 4));
+            }
+        }
+        let c = of(&mut m, &format!("petMuslo{name}"));
+        if hind {
+            // Anca con placas que cuelgan hacia atrás.
+            for (y, z, long, seed) in [(0.6, -0.6, 4.4, 5), (-1.2, 0.2, 3.8, 6), (-2.8, 0.6, 3.0, 7)] {
+                shard(c, [hip[0] + 1.55 * k, hip[1] + y, hip[2] + z], 96.0 * k, 8.0, [2.0, 0.8, long], n + seed * 5);
+            }
+            let heel = joint(&m, &format!("petPie{name}"));
+            bar(of(&mut m, &format!("petPie{name}")), [heel[0], heel[1] + 0.2, heel[2] + 0.6], [heel[0], heel[1] + 1.4, heel[2] + 2.6], 0.8, 0.8, 0.1, &onyx(n + 1, 0.16));
+        } else {
+            tilted(c, [hip[0] + 1.4 * k, hip[1] - 2.2, hip[2]], [0.9, 3.6, 3.2], [0.0, 0.0, 5.0 * k], &rock(n + 5));
+        }
+        // Cuatro dedos separados, cada uno con su garra hasta el suelo.
+        let (l, on) = if hind { (leg, "petDedos") } else { (arm, "petPie") };
+        let from = joint(&m, &format!("{on}{name}"));
+        let (floor, edge) = (from[1] - KILN.ankle, from[2] - l.paw[2] * 0.76);
+        let c = of(&mut m, &format!("petDedos{name}"));
+        for j in 0..4 {
+            let u = j as f32 - 1.5;
+            let (x, ahead) = (from[0] + u * 1.02, if u.abs() > 1.0 { 1.0 } else { 1.5 });
+            let (toe, tip) = ([x + u * 0.2, floor + 1.0, edge - ahead], [x + u * 0.36, floor + 0.32, edge - ahead - 2.2]);
+            bar(c, [x, floor + 0.8, edge + 0.5], toe, 0.8, 1.15, 0.1, &rock(n + 6));
+            bar(c, [toe[0], toe[1] + 0.1, toe[2] + 0.3], tip, 0.55, 0.6, 0.0, &onyx(n + 7, 0.3));
+        }
+    }
+    // Las paletillas, que suben y bajan con cada paso.
+    for (i, (side, k)) in [("I", 1.0), ("D", -1.0)].into_iter().enumerate() {
+        let (name, at) = (format!("petHombro{side}"), [2.9 * k, 14.6, -4.8]);
+        m.bone(&name, "petCuerpo", at).moves("", format!("{} * 0.045 - 1", q(LEG + i * 4)), "").rotates(qx(LEG + i * 4, 0.3), "", "");
+        let c = of(&mut m, &name);
+        tilted(c, at, [1.9, 6.6, 4.2], [-8.0, 0.0, 7.0 * k], &rock(301));
+        for (y, z, long) in [(2.4, -1.4, 4.6), (0.4, -1.6, 4.2), (-1.6, -1.4, 3.6)] {
+            shard(c, [at[0] + (1.0 - y * 0.12) * k, at[1] + y, at[2] + z], 92.0 * k, 14.0, [2.2, 0.8, long], 305 + y.to_bits() % 40);
+        }
     }
 
-    // La cola, gorda, y en la punta una mano de esquirlas.
-    tail_blocks(&mut m, &KILN, [4.7, 4.3, 3.9, 3.4, 3.0, 2.6, 2.2, 1.8], 0.9, |i| rock(161 + i as u32, if i % 2 == 0 { 0.06 } else { 0.0 }));
-    for i in 0..6 {
-        let at = link(&KILN, i as f32 + 0.5);
-        let w = 4.7 - i as f32 * 0.46;
+    // La cola cae de la grupa, vuelve a subir y acaba en una mano de esquirlas.
+    let widths = [3.6, 3.2, 2.8, 2.5, 2.2, 1.9, 1.7, 1.4];
+    tail_blocks(&mut m, &KILN, widths, 0.94, |i| rock(161 + i as u32));
+    for (i, w) in widths.into_iter().enumerate().take(7) {
+        let at = link(&KILN, i as f32 + 0.2);
         let c = of(&mut m, &format!("petCola{i}"));
-        tilted(c, [0.0, at[1] + w * 0.48, at[2] + 0.4], [w * 0.62, 0.7, 2.5], [15.0, 0.0, 0.0], &rock(171 + i as u32, 0.12));
-        pair(c, [w * 0.46, at[1] + w * 0.2, at[2] + 0.4], [w * 0.4, 0.7, 2.3], [15.0, 0.0, -58.0], &rock(181 + i as u32, 0.1));
+        shard(c, [0.0, at[1] + w * 0.44, at[2]], 0.0, 20.0, [w * 0.62, 0.7, 2.9], 171 + i as u32 * 5);
+        for k in [1.0, -1.0] {
+            tilted(c, [w * 0.5 * k, at[1] + w * 0.12, at[2] + 1.1], [0.6, w * 0.6, 2.0], [0.0, 14.0 * k, 0.0], &rock(181 + i as u32));
+        }
     }
-    let end = link(&KILN, 7.6);
+    let end = link(&KILN, 7.5);
     let c = of(&mut m, "petCola7");
-    for (i, (a, open, long)) in [(0.0, 0.34, 4.6), (52.0, 0.5, 4.0), (104.0, 0.42, 3.6), (156.0, 0.5, 3.2), (208.0, 0.42, 3.8), (260.0, 0.5, 4.2), (312.0, 0.36, 4.4)].into_iter().enumerate() {
+    for (i, (a, open, long)) in [(0.0, 0.2, 6.4), (62.0, 0.3, 4.2), (118.0, 0.2, 5.0), (180.0, 0.34, 2.8), (242.0, 0.22, 4.6), (298.0, 0.32, 3.6)].into_iter().enumerate() {
         let (s, k) = f32::to_radians(a).sin_cos();
-        let at = |u: f32| [s * (0.5 + open * long * u), end[1] + k * (0.5 + open * long * u * 0.8), end[2] + long * u];
-        bar(c, at(0.0), at(0.5), 0.95, 0.95, 0.3, &rock(191 + i as u32, 0.1));
-        bar(c, at(0.5), at(1.0), 0.62, 0.62, 0.1, &pale(195 + i as u32));
+        let at = |u: f32| [s * (0.4 + open * long * u), end[1] + k * (0.4 + open * long * u), end[2] + long * u];
+        bar(c, at(0.0), at(0.6), 1.15, 0.8, 0.2, &rock(191 + i as u32));
+        bar(c, at(0.55), at(1.0), 0.6, 0.5, 0.0, &onyx(195 + i as u32, 0.2));
     }
 
-    // Cuello corto y grueso, con su melena de placas.
-    for i in 0..3 {
+    // Cuello y melena: tres vueltas de esquirlas largas echadas hacia atrás.
+    let rows: [&[f32]; 3] = [&[-84.0, -50.0, -17.0, 17.0, 50.0, 84.0], &[-66.0, -33.0, 0.0, 33.0, 66.0], &[-104.0, -78.0, -46.0, -15.0, 15.0, 46.0, 78.0, 104.0]];
+    for (i, row) in rows.into_iter().enumerate() {
         let p = mid(KILN.neck[i]);
+        let w = 5.2 - i as f32 * 0.3;
         let c = of(&mut m, &format!("petCuello{i}"));
-        c.block([0.0, p[1] - 0.2, p[2] - 0.5], [6.0 - i as f32 * 0.25, 5.6 - i as f32 * 0.25, 2.4], &rock(201 + i as u32, 0.0));
-        let row: &[f32] = if i % 2 == 0 { &[-96.0, -62.0, -28.0, 28.0, 62.0, 96.0] } else { &[-78.0, -40.0, 0.0, 40.0, 78.0] };
-        scutes(c, [0.0, p[1] - 0.2, p[2] - 0.6], [2.9, 2.8], row, [2.4, 0.75, 3.3], 25.0, 211 + i as u32 * 20);
+        c.block([0.0, p[1] - 0.5, p[2] - 0.5], [w, w - 0.2, 2.6], &rock(201 + i as u32));
+        shards(c, [0.0, p[1] - 0.4, p[2] - 0.4], [w * 0.48, w * 0.5], row, [1.9, 0.75, 6.2 + i as f32 * 0.4], 34.0 + i as f32 * 4.0, 211 + i as u32 * 41);
+        // Barba del cuello.
+        tilted(c, [0.0, p[1] - w * 0.56, p[2] + 0.2], [2.0, 0.8, 2.6], [-28.0, 0.0, 0.0], &rock(207));
     }
-    // Cabeza de oso con hocico de dragón, llevada por delante.
-    let c = of(&mut m, "petCabeza");
-    c.block([0.0, 9.7, -10.6], [6.6, 5.2, 5.0], &rock(271, 0.02));
-    c.block([0.0, 12.0, -10.4], [5.0, 1.0, 4.8], &rock(272, 0.08));
-    c.block([0.0, 8.8, -14.4], [4.6, 3.0, 4.2], &rock(273, 0.04));
-    tilted(c, [0.0, 10.5, -13.9], [3.0, 0.9, 4.4], [9.0, 0.0, 0.0], &rock(274, 0.14));
-    c.block([0.0, 9.7, -16.5], [2.9, 1.5, 0.8], &pale(275));
-    pair(c, [0.75, 9.8, -16.95], [0.7, 0.6, 0.12], [0.0, 0.0, 12.0], &dot(rgb(0x08070E)));
-    pair(c, [3.3, 8.8, -10.2], [1.0, 3.8, 3.8], [0.0, -8.0, 7.0], &rock(276, 0.06));
-    // Cejas y pómulos que se echan hacia atrás como cuernos.
-    pair(c, [2.35, 11.7, -12.7], [3.0, 1.0, 2.6], [10.0, 0.0, -17.0], &rock(277, 0.12));
-    for k in [1.0, -1.0] {
-        bar(c, flip([2.6, 11.9, -9.6], k), flip([3.7, 13.4, -6.9], k), 1.7, 1.5, 0.3, &rock(278, 0.08));
-        bar(c, flip([3.6, 13.2, -7.2], k), flip([4.2, 13.6, -5.0], k), 1.0, 0.9, 0.1, &pale(279));
-        bar(c, flip([3.4, 9.0, -9.0], k), flip([4.9, 9.4, -6.6], k), 1.4, 1.3, 0.2, &rock(280, 0.08));
-        c.block([1.85 * k, 6.9, -15.5], [0.7, 1.4, 0.7], &pale(281));
-        teeth(c, [2.05 * k, 7.2, -12.9], [2.05 * k, 7.2, -14.7], 3, 0.8, 0.5, -1.0, &pale(283));
-    }
-    let eye = brush(|s| lit(if s.y == 0 { 0xE4DCFF } else { 0x9C8CFF }));
-    stare(&mut m, "", [2.2, 10.75, -13.15], [1.7, 0.95, 0.4], [0.0, 0.0, -17.0], &eye, &dark);
-    let c = of(&mut m, "petBoca");
-    c.block([0.0, 6.9, -13.4], [3.9, 1.3, 5.6], &rock(285, 0.0));
-    c.block([0.0, 7.56, -13.2], [3.0, 0.16, 4.8], &dot(rgb(0x2A1230)));
-    for k in [1.0, -1.0] {
-        c.block([1.55 * k, 7.9, -15.6], [0.6, 1.1, 0.6], &pale(287));
-        bar(c, flip([1.6, 6.7, -11.4], k), flip([2.6, 5.9, -9.2], k), 1.0, 0.9, 0.1, &rock(288, 0.1));
-    }
+    head(&mut m);
 
-    // Alas de varillas, plegadas en los flancos con el filo por debajo.
-    let f = fan(&[[0.0, 0.0], [4.2, 0.7], [7.6, 0.8]], &[&[[10.4, 0.7], [12.8, -0.2], [14.8, -1.9]], &[[10.0, -1.3], [12.2, -3.2], [13.4, -5.2]], &[[8.9, -2.2], [10.0, -4.4], [10.4, -6.4]], &[[7.4, -2.2], [7.3, -4.6], [6.8, -6.7]], &[[6.2, -1.8], [4.9, -4.2], [3.8, -6.3]]], [0.5, -5.0], 0.14);
+    // Alas de dragón, finas y pegadas al lomo hasta que las abre.
+    let look = Hide { bone: ONYX, skin: Ramp([0x040406, 0x08080C, 0x0E0E14, 0x161620, 0x242430, 0x3C3C4C]), claw: ONYX, look: Skin::Torn(0.8), thick: 0.8 };
     for k in [1.0, -1.0] {
-        let ribs = f.ribs([1.9, 1.5], [0.95, 0.5], &rock(301, 0.1));
-        sail(&mut m, k, "petCuerpo", [4.1 * k, 7.7, -3.6], true, &[4.4, 8.0, 11.2], f.frame(), &ribs, panes(&f, VEIL, 0x13111E, 0.55, 303));
-        let wrist = format!("petVela1{}", if k > 0.0 { "I" } else { "D" });
-        let c = of(&mut m, &wrist);
-        bar(c, [11.6 * k, 7.7, -4.4], [12.0 * k, 8.0, -6.6], 0.9, 0.9, 0.1, &pale(305));
+        folding(&mut m, k, "petCuerpo", [2.0 * k, 16.0, -1.6], look, &rock(331), &onyx(333, 0.28), 0.9);
     }
     // Tres surcos en el suelo, donde ha pasado la zarpa.
-    let at = [-3.4, 0.0, -11.6];
+    let at = [-2.7, 0.0, -13.4];
     m.bone("petFuegoSurcos", "lexPet", at).motion.scale = [q(STAR + 1), "1".into(), q(STAR)];
     let c = of(&mut m, "petFuegoSurcos");
-    for (x, from, long) in [(-1.2, 0.5, 5.4), (0.0, 0.0, 6.4), (1.2, 0.7, 5.6)] {
-        c.block([at[0] + x, 0.1, at[2] + from + long / 2.0], [0.5, 0.08, long], &brush(|s| if chance(s.x / 2, s.y / 2, 7) > 0.82 { lit(0xD8CCFF) } else { lit(0x7D6BE0) }));
+    for (x, from, long) in [(-1.6, 0.6, 4.8), (-0.55, 0.0, 6.0), (0.55, 0.0, 6.2), (1.6, 0.7, 5.0)] {
+        c.block([at[0] + x, 0.1, at[2] + from + long / 2.0], [0.4, 0.08, long], &brush(|s| if chance(s.x / 2, s.y / 2, 7) > 0.82 { lit(0xD8CCFF) } else { lit(0x7D6BE0) }));
     }
     m
+}
+
+/// Cabeza de dragón: morro largo, ceño que tapa los ojos, cuernos cortos echados
+/// hacia atrás y la mandíbula pesada.
+fn head(m: &mut Model) {
+    let (rock, tip) = (|seed: u32| onyx(seed, 0.0), |seed: u32| onyx(seed, 0.26));
+    let tusk = bony(Ramp([0x3A3A46, 0x5A5A6A, 0x828294, 0xA8A8B8, 0xCDCDD8, 0xF0F0F6]), 5);
+    let c = of(m, "petCabeza");
+    c.block([0.0, 16.7, -11.7], [4.8, 4.0, 4.8], &rock(271));
+    tilted(c, [0.0, 18.7, -11.5], [4.0, 1.0, 5.0], [11.0, 0.0, 0.0], &rock(272));
+    c.block([0.0, 16.0, -15.9], [3.2, 2.4, 4.8], &rock(273));
+    tilted(c, [0.0, 17.3, -15.4], [1.9, 0.9, 5.0], [9.0, 0.0, 0.0], &rock(274));
+    c.block([0.0, 16.4, -18.4], [2.5, 1.5, 0.5], &rock(275));
+    pair(c, [0.7, 16.6, -18.7], [0.6, 0.5, 0.12], [0.0; 3], &dot(rgb(0x020203)));
+    // Un cuerno en el morro, romo.
+    bar(c, [0.0, 17.3, -17.2], [0.0, 18.8, -16.0], 0.9, 1.1, 0.0, &tip(276));
+    for k in [1.0, -1.0] {
+        // Ceño: una placa que baja hacia el morro y otra que sigue hasta el cuerno.
+        tilted(c, [1.75 * k, 18.25, -13.6], [2.5, 1.0, 3.2], [13.0, 12.0 * k, -15.0 * k], &rock(277));
+        bar(c, flip([1.6, 18.7, -12.6], k), flip([2.5, 20.9, -10.6], k), 1.7, 1.6, 0.2, &rock(278));
+        bar(c, flip([2.4, 20.6, -10.9], k), flip([2.7, 21.7, -8.4], k), 1.1, 1.0, 0.1, &tip(279));
+        c.block([2.3 * k, 15.5, -11.9], [1.2, 3.0, 3.6], &rock(280));
+        // Quijadas echadas hacia atrás.
+        shard(c, flip([2.6, 16.9, -11.6], k), 84.0 * k, 24.0, [1.7, 0.8, 4.8], 281);
+        shard(c, flip([2.5, 15.2, -11.8], k), 104.0 * k, 22.0, [1.6, 0.8, 4.2], 291);
+        // Colmillos.
+        bar(c, flip([1.25, 15.1, -17.5], k), flip([1.35, 13.3, -17.2], k), 0.6, 0.65, 0.0, &tusk);
+        teeth(c, [1.35 * k, 14.85, -13.6], [1.35 * k, 14.85, -16.8], 3, 0.8, 0.5, -1.0, &tusk);
+    }
+    // La crin de la nuca, la más larga.
+    shards(c, [0.0, 17.1, -10.4], [2.1, 2.1], &[-88.0, -56.0, -24.0, 24.0, 56.0, 88.0], [1.9, 0.75, 6.4], 34.0, 341);
+    shard(c, [0.0, 19.1, -11.0], 0.0, 30.0, [1.7, 0.8, 6.6], 385);
+    // Los ojos: una rendija encendida a la sombra del ceño.
+    let eye = brush(|s| lit(if s.face == Face::North && s.x * 3 < s.w { 0xF4EFFF } else { 0xB9A6FF }));
+    stare(m, "", [2.0, 17.35, -13.5], [1.3, 0.5, 1.6], [0.0, 0.0, -14.0], &eye, &onyx(3, -0.1));
+    let c = of(m, "petBoca");
+    c.block([0.0, 14.2, -14.3], [2.9, 1.2, 6.2], &rock(285));
+    c.block([0.0, 13.7, -16.7], [2.3, 1.5, 1.9], &rock(286));
+    c.block([0.0, 14.82, -14.2], [2.2, 0.14, 5.4], &brush(|s| if s.at[2] > -12.6 { lit(0x5B45C8) } else { rgb(0x140C22) }));
+    bar(c, [0.0, 13.3, -16.6], [0.0, 11.8, -15.0], 0.9, 0.9, 0.0, &tip(287));
+    for k in [1.0, -1.0] {
+        bar(c, flip([1.1, 14.5, -17.0], k), flip([1.2, 15.8, -17.1], k), 0.5, 0.55, 0.0, &tusk);
+        bar(c, flip([1.3, 13.9, -12.6], k), flip([2.3, 12.7, -10.4], k), 0.9, 0.8, 0.1, &tip(288));
+    }
 }
 
 // --- el triceratops ---

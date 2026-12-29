@@ -787,7 +787,10 @@ impl App {
         let on_screen = matches!(self.why, Why::Playing | Why::Chat) && !hidden && world::with(|w| w.on_screen(now));
         if on_screen != std::mem::replace(&mut self.hud_on, on_screen) && on_screen {
             let late = world::with(|w| w.me.as_ref().map_or(0.0, |m| now - m.since));
-            info!("HUD en pantalla {:.0} ms después de la primera imagen", late * 1000.0);
+            // Solo al entrar: después aparece y se va con cada menú.
+            if late < 10.0 {
+                info!("HUD en pantalla {:.0} ms después de la primera imagen", late * 1000.0);
+            }
         }
         // En pausa lo que hay detrás es el menú del juego, no la partida.
         kit.live = (self.why == Why::Playing).then_some(screen.size());

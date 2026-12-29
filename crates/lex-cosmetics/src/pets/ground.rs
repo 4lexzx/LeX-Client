@@ -145,8 +145,9 @@ impl Beast {
             if d.flat && (hind || upper + lower > (self.back[0] + self.back[1]) * 0.6) {
                 // La rodilla no lo atraviesa, y la caña cae justo lo que falta.
                 let fall = |v: f32, least: f32, sign: f32| v.clamp(least, 0.985).acos().to_degrees().copysign(sign);
-                if upper * a.to_radians().cos() > hip[1] - self.stout {
-                    a = fall((hip[1] - self.stout) / upper, -0.3, a);
+                let knee = self.stout + self.spur;
+                if upper * a.to_radians().cos() > hip[1] - knee {
+                    a = fall((hip[1] - knee) / upper, -0.3, a);
                 }
                 let foot = self.ankle + if tiptoe { self.meta * c.to_radians().cos() + 0.2 } else { 0.0 };
                 b = fall((hip[1] - upper * a.to_radians().cos() - foot) / lower, -0.9, b);
@@ -173,7 +174,7 @@ impl Beast {
         let foot = [f, y + self.ankle];
         let long = if hind { self.back } else { self.fore };
         // Delante la rodilla va hacia delante; detrás, el corvejón hacia atrás.
-        let [a, b] = limb(hip, foot, long, if hind && !d.fold { 1.0 } else { -1.0 });
+        let [a, b] = limb(hip, foot, long, if !hind { self.elbow } else if d.fold { -1.0 } else { 1.0 });
         // Al despegar el talón los dedos siguen planos; en el aire, caen.
         let hangs = (y / 1.2).clamp(0.0, 1.0);
         [a - base, b - a, toe - b, toe * (hangs * 0.95 - 0.6)]
@@ -336,6 +337,11 @@ pub(super) fn beast(b: &Beast, m: &Brain) -> Pose {
     d.yaw += go * (1.0 - run) * 3.0 * (beat + 0.6).cos();
     d.rear[1] -= go * (1.0 - run) * 7.0 * (beat + 0.6).cos();
     d.neck[0] += go * (4.0 * (beat * 2.0 + 0.8).sin() * (1.0 - run) - run * 9.0 * (beat + 1.7).sin());
+    // El que acecha anda con la cabeza por debajo de los hombros.
+    let stalk = b.prowl * go * (1.0 - run * 0.6);
+    d.neck[0] += stalk * 15.0;
+    d.head[0] -= stalk * 11.0;
+    d.y -= stalk * 0.5;
     d.tail.lift = run * 13.0 - low * 12.0;
     d.tail.side = go * 9.0 * beat.sin();
     d.ears = d.ears.map(|e| e - low * 22.0);
@@ -412,7 +418,7 @@ pub(super) fn beast(b: &Beast, m: &Brain) -> Pose {
         d.roll = 0.0;
         d.yaw = 0.0;
         d.rear = [2.0, 0.0];
-        d.y = (b.belly + 0.25 - b.core[1]).max(b.stout * 1.35 - b.hind[1].min(b.front[1])) + breath * 0.18;
+        d.y = (b.belly + 0.25 - b.core[1]).max(b.stout * 1.35 - b.hind[1].min(b.front[1])) + b.spur * 0.7 + breath * 0.18;
         let back = if b.meta > 0.0 { [-64.0, 58.0, -80.0] } else { [-74.0, 70.0, 0.0] };
         d.loose = [Some([42.0, -86.0, -4.0]), Some([40.0, -86.0, -4.0]), Some(back), Some(back)];
         d.flat = true;
@@ -666,11 +672,12 @@ pub(super) fn beast(b: &Beast, m: &Brain) -> Pose {
         _ => see(&mut d, 1.0),
     }
 
-    // Las que las tienen, plegadas en los costados como tejas; `show` las abre.
-    let bob = (beat * 2.0).sin() * 3.0 * go;
-    let mix = |a: f32, b: f32| a + (b - a) * show;
-    let flat = if matches!(m.act, Act::Lie | Act::Sleep) { 17.0 } else if m.act == Act::Sit { 19.0 } else { 0.0 };
-    d.wing = [mix(-66.0 + flat + breath * 1.7 + bob, 42.0) + shake, mix(76.0, 32.0), mix(0.0, -10.0), 0.0, 0.0, mix(0.0, 8.0) + shake * 0.7, mix(2.0 + breath, 14.0) + shake * 1.1, 0.0];
+    // Las que las tienen, plegadas dedo a dedo sobre el lomo; `show` las abre.
+    d.wing = wings(m, 0.0, show, m.flap);
+    d.wing[0] += (beat * 2.0).sin() * 3.0 * go + shake - 20.0 * (1.0 - show);
+    d.wing[1] += 12.0 * (1.0 - show);
+    d.wing[5] += shake * 0.7;
+    d.wing[6] += shake * 1.1;
     // En el aire.
     if fly > 0.01 {
         let hover = 1.0 - ease(1.2, 4.8, v);

@@ -620,6 +620,10 @@ pub(super) fn reaper(b: &Beast, m: &Brain) -> Pose {
     hem.lift += out[BODY_P] * -0.5 + fall * 30.0 - low * 6.0;
     hem.put(b, &mut out);
     let mut w = wings(m, 1.0, show, m.flap);
+    if m.temper.star == Star::Shroud {
+        // Las suyas son enormes: apenas baten, siempre abiertas del todo.
+        w[0] = 12.0 + (w[0] - 8.0) * 0.5;
+    }
     if wrap > 0.0 {
         let shut = [-86.0 + (c * 1.9).sin() * 2.0, 8.0, 0.0, 0.0, 1.0, -36.0, -42.0, 0.0];
         w = std::array::from_fn(|i| w[i] + (shut[i] - w[i]) * wrap);

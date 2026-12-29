@@ -127,6 +127,14 @@ pub struct Beast {
     /// Cuánto se yergue al flotar, en grados, y cuánto se hunde en el suelo.
     pub tilt: f32,
     pub deep: f32,
+    /// Hacia dónde dobla la pata de delante: −1, la rodilla hacia delante; 1, el
+    /// codo hacia atrás.
+    pub elbow: f32,
+    /// Cuánto baja la cabeza y se agazapa al andar, como quien acecha (0 a 1).
+    pub prowl: f32,
+    /// Lo que le sobresalen los pinchos de codos y ancas: al tumbarse descansa
+    /// en ellos, no se le clavan en el suelo.
+    pub spur: f32,
 }
 /// De donde parten todas: cada una dice solo lo suyo.
 pub const PLAIN: Beast = Beast {
@@ -153,6 +161,9 @@ pub const PLAIN: Beast = Beast {
     size: 1.0,
     tilt: 60.0,
     deep: 0.0,
+    elbow: -1.0,
+    prowl: 0.0,
+    spur: 0.0,
 };
 
 #[derive(Clone, Copy, Debug)]

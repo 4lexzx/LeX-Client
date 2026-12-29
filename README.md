@@ -16,6 +16,8 @@ El HUD solo se ve dentro de un mundo o de un servidor, como en los clientes de J
 
 Con `LeX Client.exe --jugar` se entra directamente, por ejemplo desde un acceso directo.
 
+Si cambias de paquete de texturas, LeX rehace sus cosméticos sobre el nuevo sin salir del juego.
+
 ## Partes
 
 | Carpeta | Qué hace |
@@ -36,6 +38,13 @@ Hace falta Rust con el destino `x86_64-pc-windows-gnu` y MinGW-w64 (WinLibs) en 
 ```
 
 Pasa las pruebas y deja el programa en `dist/LeX Client.exe`. Con `-SinPruebas` solo compila.
+
+```powershell
+./instalar.ps1
+```
+
+Lo copia a tu usuario, pone el acceso en el escritorio y en Inicio, y quita la versión anterior si la tenías.
+Se desinstala desde las Aplicaciones de Windows; tus ajustes se quedan en `%APPDATA%\lex-client`.
 
 ## Servidores con paquetes propios
 

@@ -210,6 +210,12 @@ pub fn find(slot: Slot, id: &str) -> Option<usize> {
         "death-grave" | "death-coffin" => "death-bleed",
         other => other,
     };
+    // Mientras se rehacen, la que más se les parece.
+    let id = match id {
+        "pet-reaper" | "pet-deathangel" => "pet-skulldemon",
+        "pet-neonsnake" => "pet-cobra",
+        other => other,
+    };
     of(slot).iter().position(|i| i.id == id)
 }
 

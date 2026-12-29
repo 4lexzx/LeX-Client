@@ -315,7 +315,7 @@ fn performance_modules(add: &mut dyn FnMut(Builder)) {
     add(module("Optimizador", Performance, "Quita lo que más pesa del juego para ganar FPS").with(vec![
         choice("Nivel", 0, &["Equilibrado", "Máximo", "A mi gusto"]).help("Equilibrado quita lo que casi no se ve. Máximo simplifica los gráficos"),
         toggle("Prioridad al juego", true).help("Windows atiende antes a Minecraft"),
-        toggle("Multitudes ligeras", true).help("Con mucha gente a la vista, a los que están lejos se les anima menos veces por segundo"),
+        toggle("Multitudes ligeras", false).help("Con mucha gente a la vista, a los que están lejos se les anima menos veces por segundo"),
         toggle("Sin efectos vibrantes", true).help("Sombras, niebla, reflejos y luz avanzada").needs(own),
         toggle("Sin suavizado", true).help("Los bordes se ven con dientes de sierra").needs(own),
         toggle("Sin burbujas", true).needs(own),
