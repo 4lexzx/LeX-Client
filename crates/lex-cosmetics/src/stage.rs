@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use crate::body;
 use crate::catalog::{self, Built, Slot};
-use crate::draw::{Canvas, Quad, Sprite, View, mesh};
-use crate::model::{Face, Model, Moves, Picture, Sheet, V3};
+use crate::draw::{Canvas, Figure, Quad, Scene, Sprite, View};
+use crate::model::{Face, Model, Moves, Picture, Rgba, Sheet, V3};
 use crate::molang::{Names, Script, Values};
 use crate::paint::{brush, rgb};
 use crate::pets::brain::{self, Sight};
@@ -129,7 +129,7 @@ fn whole(p: Picture) -> Picture {
 /// Algo puesto.
 struct Worn {
     built: Arc<Built>,
-    moves: Moves,
+    figure: Figure,
     before: Vec<Script>,
 }
 
@@ -155,13 +155,15 @@ pub struct Marks {
     pub hat: f32,
     /// El suelo bajo la mascota, y a qué altura está ella.
     pub friend: Option<([f32; 2], f32)>,
+    /// Lo más lejos del centro, hacia los lados, en unidades del modelo.
+    pub wide: f32,
 }
 
 pub struct Stage {
     names: Names,
     values: Values,
     script: Vec<Script>,
-    body: (Model, Sheet, Moves),
+    body: (Model, Sheet, Figure),
     worn: Vec<(Slot, Worn)>,
     friend: Option<Friend>,
     /// Estelas, golpes, bajas y muerte.
@@ -207,30 +209,32 @@ impl Stage {
             }
         }
         let script = motion::each_frame().iter().chain(&capes::physics()).filter_map(|l| Script::new(l, &mut names).ok()).collect();
-        let body = Stage::person(skin, &mut names);
+        let body = Stage::person(skin);
         let red = red(&body.1);
         Stage { names, values, script, body, worn: Vec::new(), friend: None, shows: Vec::new(), red, now: Doing::default(), time: 0.0, moved: 0.0, go: 0.0, lean: 0.0, lie: 0.0, height: 0.0, facing: 0.0, middle: [0.0; 3], light: 0.2, look: [0.0; 2], focus: None, nod: [0.0; 2], canvas: Canvas::default(), quads: Vec::new(), sprites: Vec::new() }
     }
-    fn person(skin: &Skin, names: &mut Names) -> (Model, Sheet, Moves) {
+    fn person(skin: &Skin) -> (Model, Sheet, Figure) {
         let (model, sheet) = body::player(&skin.picture, skin.slim);
-        let moves = Moves::new(&model, names).unwrap_or_default();
-        (model, sheet, moves)
+        let figure = Figure::new(&model, &sheet, Moves::default());
+        (model, sheet, figure)
     }
     pub fn dress(&mut self, skin: &Skin) {
-        self.body = Stage::person(skin, &mut self.names);
+        self.body = Stage::person(skin);
         self.red = red(&self.body.1);
     }
     /// Sin personaje: solo lo que lleva.
     pub fn nobody(&mut self) {
         let model = Model::new();
         let sheet = model.paint(1.0, 1);
-        self.body = (model, sheet, Moves::default());
+        let figure = Figure::new(&model, &sheet, Moves::default());
+        self.body = (model, sheet, figure);
     }
     /// Del personaje, solo esas partes: un busto donde probarse las cosas.
     fn bust(&mut self, parts: &[&str]) {
         for b in self.body.0.bones.iter_mut().filter(|b| !parts.contains(&b.parent.as_str())) {
             b.cubes.clear();
         }
+        self.body.2 = Figure::new(&self.body.0, &self.body.1, Moves::default());
     }
 
     /// Un suelo a cuadros que pasa por debajo al andar: así se ve si algo pisa
@@ -244,8 +248,8 @@ impl Stage {
             bone.cube([x as f32 * 16.0 - 64.0, -0.1, z as f32 * 16.0 - 64.0], [16.0, 0.1, 16.0], &tile).only(&[Face::Up]);
         }
         let sheet = model.paint(0.25, 1);
-        let moves = Moves::new(&model, &mut self.names).unwrap_or_default();
-        self.worn.push((Slot::Cape, Worn { built: Arc::new(Built { model, sheet, fps: 0.0, pet: None }), moves, before: Vec::new() }));
+        let figure = Figure::new(&model, &sheet, Moves::new(&model, &mut self.names).unwrap_or_default());
+        self.worn.push((Slot::Cape, Worn { built: Arc::new(Built { model, sheet, fps: 0.0, pet: None }), figure, before: Vec::new() }));
     }
 
     pub fn set(&mut self, name: &str, value: f32) {
@@ -271,8 +275,8 @@ impl Stage {
             self.shows.push((slot, show));
         } else if let Some(built) = built {
             let before = catalog::each_frame(slot).iter().chain(&built.model.before).filter_map(|l| Script::new(l, &mut self.names).ok()).collect();
-            let moves = Moves::new(&built.model, &mut self.names).unwrap_or_default();
-            self.worn.push((slot, Worn { built, moves, before }));
+            let figure = Figure::new(&built.model, &built.sheet, Moves::new(&built.model, &mut self.names).unwrap_or_default());
+            self.worn.push((slot, Worn { built, figure, before }));
             self.worn.sort_by_key(|w| w.0.index());
         }
         // Unas cosas miran si hay otras; y lo recién puesto enseña pronto lo suyo.
@@ -329,7 +333,10 @@ impl Stage {
                 let still = f.alone && matches!(i, X | Y | Z | YAW);
                 self.values.set(*at, if still { 0.0 } else { f.puppet.shown[i] });
             }
-            middle = [f.puppet.shown[X] * 0.5, 0.0, f.puppet.shown[Z] * 0.35];
+            // Eligiendo otra cosa se te ve a ti; con ella, a los dos.
+            if self.focus.is_none_or(|s| s == Slot::Pet) {
+                middle = [f.puppet.shown[X] * 0.5, 0.0, f.puppet.shown[Z] * 0.35];
+            }
         }
         for (m, to) in self.middle.iter_mut().zip(middle) {
             near(m, to, 2.2);
@@ -399,19 +406,27 @@ impl Stage {
         if self.fate().is_some_and(|f| f.1 && f.0 > GONE) {
             return;
         }
-        mesh(&self.body.0, &self.body.1, &self.body.2, &self.values, &pose, 0, &mut self.quads);
+        self.body.2.pose(&self.values, &pose, 0, &mut self.quads);
         for (i, (_, w)) in self.worn.iter().enumerate() {
-            mesh(&w.built.model, &w.built.sheet, &w.moves, &self.values, &pose, i + 1, &mut self.quads);
+            w.figure.pose(&self.values, &pose, i + 1, &mut self.quads);
         }
     }
     pub fn draw(&mut self, view: View, w: usize, h: usize, soft: usize) -> Picture {
+        let mut out = Picture::new(w, h);
+        self.draw_to(view, [w, h], soft, false, &mut out.px, |c| c);
+        out
+    }
+    /// Lo mismo en `out`, que tiene un sitio por píxel. `over`: los colores salen ya
+    /// multiplicados por lo que tapan. `make`: lo que se guarda de cada uno.
+    pub fn draw_to<T: Copy + Send>(&mut self, view: View, size: [usize; 2], soft: usize, over: bool, out: &mut [T], make: impl Fn(Rgba) -> T + Sync) {
         self.look(view.yaw, view.pitch);
         self.build();
         self.sprites.clear();
         for (_, s) in &mut self.shows {
             s.sprites(view, &mut self.sprites);
         }
-        self.paint(view, w, h, soft)
+        self.canvas.over = over;
+        self.paint(view, size, soft, out, make);
     }
     /// Dónde está cada cartel de lo que se ha dibujado, y lo que se ve de él.
     pub fn shown(&self) -> impl Iterator<Item = ([V3; 4], f32)> + '_ {
@@ -444,21 +459,22 @@ impl Stage {
         for (_, s) in &mut self.shows {
             s.sprites(View { yaw, pitch: 0.0, center: [0.0; 3], zoom: 1.0 }, &mut self.sprites);
         }
-        for p in self.quads.iter_mut().flat_map(|q| &mut q.corners).chain(self.sprites.iter_mut().flat_map(|q| &mut q.corners)) {
-            for i in 0..3 {
-                p[i] *= k;
-            }
+        for v in self.quads.iter_mut().flat_map(|q| q.at.as_flattened_mut()).chain(self.sprites.iter_mut().flat_map(|q| q.corners.as_flattened_mut())) {
+            *v *= k;
         }
         // Se ven setenta grados de alto.
         let zoom = h as f32 / 2.0 / (35.0_f32.to_radians().tan() * FAR);
-        self.paint(View { yaw, pitch: 0.0, center: eyes.map(|v| v * k), zoom }, w, h, 2)
+        let mut out = Picture::new(w, h);
+        self.canvas.over = false;
+        self.paint(View { yaw, pitch: 0.0, center: eyes.map(|v| v * k), zoom }, [w, h], 2, &mut out.px, |c| c);
+        out
     }
     /// Dónde está cada esquina de todo lo que se ve.
     pub fn corners(&mut self) -> Vec<V3> {
         self.build();
-        self.quads.iter().flat_map(|q| q.corners).collect()
+        self.quads.iter().flat_map(Quad::corners).collect()
     }
-    fn paint(&mut self, view: View, w: usize, h: usize, soft: usize) -> Picture {
+    fn paint<T: Copy + Send>(&mut self, view: View, size: [usize; 2], soft: usize, out: &mut [T], make: impl Fn(Rgba) -> T + Sync) {
         let hurt = self.fate().is_some_and(|f| f.1 || f.0 < 0.34);
         let mut textures = vec![if hurt { &self.red } else { &self.body.1.frames[0] }];
         for (_, w) in &self.worn {
@@ -466,7 +482,7 @@ impl Stage {
             textures.push(&frames[(self.time * w.built.fps) as usize % frames.len()]);
         }
         self.canvas.light = self.light;
-        self.canvas.render_with(&self.quads, &textures, &self.sprites, &ATLAS.picture, view, w, h, soft)
+        self.canvas.render_to(&Scene { quads: &self.quads, textures: &textures, sprites: &self.sprites, sheet: &ATLAS.picture, view, size, soft }, out, make);
     }
     /// Dónde quedan en la última imagen los pies, la coronilla y la mascota.
     pub fn marks(&self, view: View) -> Marks {
@@ -475,31 +491,37 @@ impl Stage {
             let e = eye(p);
             [e[0], e[1]]
         };
-        let top = self.quads.iter().filter(|q| q.texture == 0).flat_map(|q| q.corners).fold(f32::MIN, |m, p| m.max(p[1]));
+        let top = self.quads.iter().filter(|q| q.texture == 0).flat_map(Quad::corners).fold(f32::MIN, |m, p| m.max(p[1]));
         // Lo más alto del cuerpo, de pie, es la cabeza.
         let (mut sum, mut n) = ([0.0; 2], 0.0f32);
-        for p in self.quads.iter().filter(|q| q.texture == 0).flat_map(|q| q.corners).filter(|p| p[1] > top - 0.7) {
+        for p in self.quads.iter().filter(|q| q.texture == 0).flat_map(Quad::corners).filter(|p| p[1] > top - 0.7) {
             (sum, n) = ([sum[0] + p[0], sum[1] + p[2]], n + 1.0);
         }
         let head = if n > 0.0 { [sum[0] / n, top, sum[1] / n] } else { [0.0, 32.0, 0.0] };
         let friend = self.worn.iter().position(|w| w.0 == Slot::Pet).and_then(|i| {
-            let (low, high) = self.quads.iter().filter(|q| q.texture == i + 1).flat_map(|q| q.corners).fold(([f32::MAX; 3], [f32::MIN; 3]), |(l, h), p| (std::array::from_fn(|i| l[i].min(p[i])), std::array::from_fn(|i| h[i].max(p[i]))));
+            let (low, high) = self.quads.iter().filter(|q| q.texture == i + 1).flat_map(Quad::corners).fold(([f32::MAX; 3], [f32::MIN; 3]), |(l, h), p| (std::array::from_fn(|i| l[i].min(p[i])), std::array::from_fn(|i| h[i].max(p[i]))));
             (low[0] <= high[0]).then(|| (at([(low[0] + high[0]) / 2.0, 0.0, (low[2] + high[2]) / 2.0]), low[1].max(0.0)))
         });
         let hat = self.over(head[1]);
-        Marks { feet: at([0.0; 3]), head: at(head), hat, friend }
+        Marks { feet: at([0.0; 3]), head: at(head), hat, friend, wide: self.canvas.wide }
     }
     /// Cuánto sube lo que lleve en la cabeza por encima de `top`, sin contar las
     /// chispas y lo que salte por los aires.
     fn over(&self, top: f32) -> f32 {
         let Some(i) = self.worn.iter().position(|w| w.0 == Slot::Head) else { return 0.0 };
-        let big = |q: &&Quad| (0..3).map(|k| q.corners.iter().fold(f32::MIN, |m, p| m.max(p[k])) - q.corners.iter().fold(f32::MAX, |m, p| m.min(p[k]))).fold(0.0, f32::max) > 0.9;
-        self.quads.iter().filter(|q| q.texture == i + 1).filter(big).flat_map(|q| q.corners).map(|p| p[1] - top).filter(|h| *h < 15.0).fold(0.0, f32::max)
+        let big = |q: &&Quad| (0..3).map(|k| q.at[k].iter().fold(f32::MIN, |m, v| m.max(*v)) - q.at[k].iter().fold(f32::MAX, |m, v| m.min(*v))).fold(0.0, f32::max) > 0.9;
+        self.quads.iter().filter(|q| q.texture == i + 1).filter(big).flat_map(Quad::corners).map(|p| p[1] - top).filter(|h| *h < 15.0).fold(0.0, f32::max)
+    }
+    /// Sus caras y sus texturas, para dibujarlo de otra manera.
+    #[cfg(test)]
+    pub(crate) fn scene(&mut self) -> (Vec<Quad>, Vec<Picture>) {
+        self.build();
+        (self.quads.clone(), std::iter::once(&self.body.1).chain(self.worn.iter().map(|w| &w.1.built.sheet)).map(|s| s.frames[0].clone()).collect())
     }
     #[cfg(test)]
     pub(crate) fn hat(&mut self) -> f32 {
         self.build();
-        self.over(self.quads.iter().filter(|q| q.texture == 0).flat_map(|q| q.corners).fold(f32::MIN, |m, p| m.max(p[1])))
+        self.over(self.quads.iter().filter(|q| q.texture == 0).flat_map(Quad::corners).fold(f32::MIN, |m, p| m.max(p[1])))
     }
     /// Dónde mirar para tener al personaje en el centro, con su mascota.
     pub fn center(&self) -> V3 {
@@ -642,7 +664,7 @@ impl Portrait {
             for i in 0..36 {
                 stage.run(0.05, doing);
                 stage.build();
-                let (low, high) = stage.quads.iter().flat_map(|q| q.corners).fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[0]), h.max(p[0])));
+                let (low, high) = stage.quads.iter().flat_map(Quad::corners).fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[0]), h.max(p[0])));
                 if high - low > best {
                     (best, far) = (high - low, i + 1);
                 }
@@ -803,8 +825,8 @@ mod tests {
                     // La caja en la que cabe lo que se ve.
                     let reach = |s: &mut Stage| -> [V3; 2] {
                         s.build();
-                        let seen = |q: &&Quad| q.texture > 0 && q.corners.iter().any(|c| c.iter().zip(&q.corners[0]).any(|(a, b)| (a - b).abs() > 0.02));
-                        s.quads.iter().filter(seen).flat_map(|q| q.corners).fold([[f32::MAX; 3], [f32::MIN; 3]], |[l, h], p| {
+                        let seen = |q: &&Quad| q.texture > 0 && q.at.iter().flatten().zip(q.at.iter().flat_map(|k| [k[0]; 4])).any(|(a, b)| (a - b).abs() > 0.02);
+                        s.quads.iter().filter(seen).flat_map(Quad::corners).fold([[f32::MAX; 3], [f32::MIN; 3]], |[l, h], p| {
                             assert!(p.iter().all(|v| v.is_finite()), "{}: un punto perdido", item.id);
                             [std::array::from_fn(|k| l[k].min(p[k])), std::array::from_fn(|k| h[k].max(p[k]))]
                         })

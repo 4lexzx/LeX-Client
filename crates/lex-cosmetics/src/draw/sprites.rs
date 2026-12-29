@@ -1,7 +1,10 @@
 //! Carteles con transparencia y brillo: con ellos se ven las partículas.
 
-use super::{Band, Canvas, FAR, View};
-use crate::model::{Picture, Rgba, V3};
+use std::arch::x86_64::*;
+
+use super::plot::{Ink, Plot};
+use super::{FAR, Lens, Slate, View};
+use crate::model::{Picture, V3};
 
 /// Cómo se junta con lo que tiene detrás.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,157 +37,113 @@ impl View {
     }
 }
 
-/// Uno, listo para pintar. En cada punto de la imagen, lo cerca que está y su
-/// sitio en el dibujo son planos: valor en el origen, por columna y por fila.
+/// Uno, listo para pintar.
 pub(super) struct Ready {
-    /// De qué fila a qué fila.
-    pub(super) rows: [f32; 2],
-    near: [f32; 3],
-    /// Píxel del dibujo, por lo cerca que está.
-    u: [f32; 3],
-    v: [f32; 3],
-    /// Está igual de cerca por todas partes: casi todos, que miran de frente.
-    flat: bool,
-    /// Sus píxeles en la hoja: el primero y cuántos.
-    from: [usize; 2],
-    size: [f32; 2],
+    pub(super) plot: Plot,
     /// De 0 a 256.
-    tint: [u32; 4],
+    tint: [i16; 4],
     mix: Mix,
 }
 
-impl Ready {
-    /// `c`: arriba a la izquierda, arriba a la derecha y abajo a la derecha, ya en
-    /// la imagen.
-    fn new(s: &Sprite, c: [[f32; 3]; 4]) -> Option<Ready> {
-        let (p, size) = ([c[0], c[1], c[2]], [s.uv[2] - s.uv[0], s.uv[3] - s.uv[1]]);
-        let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
-        if area.abs() < 1e-3 {
-            return None;
-        }
-        // El peso de cada esquina también es un plano.
-        let weight = |a: usize, b: usize| [(p[a][0] * p[b][1] - p[b][0] * p[a][1]) / area, (p[a][1] - p[b][1]) / area, (p[b][0] - p[a][0]) / area];
-        let w = [weight(1, 2), weight(2, 0), weight(0, 1)];
-        let plane = |v: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| w[0][k] * v[0] + w[1][k] * v[1] + w[2][k] * v[2]) };
-        let (low, high) = c.iter().fold((f32::MAX, f32::MIN), |(l, h), c| (l.min(c[2]), h.max(c[2])));
-        Some(Ready {
-            rows: c.iter().fold([f32::MAX, f32::MIN], |[l, h], c| [l.min(c[1]), h.max(c[1])]),
-            near: plane([p[0][2], p[1][2], p[2][2]]),
-            u: plane([0.0, size[0] * p[1][2], size[0] * p[2][2]]),
-            v: plane([0.0, 0.0, size[1] * p[2][2]]),
-            flat: high - low < high * 1e-4,
-            from: [s.uv[0] as usize, s.uv[1] as usize],
-            size,
-            tint: s.tint.map(|v| (v.clamp(0.0, 1.0) * 256.0) as u32),
-            mix: s.mix,
+/// Los que se ven, del más lejano al más cercano.
+pub(super) fn ready(all: &[Sprite], sheet: &Picture, lens: &Lens, size: [usize; 2]) -> Vec<Ready> {
+    let mut order: Vec<(f32, Ready)> = all
+        .iter()
+        .filter(|s| s.tint[3] > 0.004)
+        .filter_map(|s| {
+            let (c, far) = lens.four(&std::array::from_fn(|k| std::array::from_fn(|i| s.corners[i][k])));
+            // Pegado a la cámara, o detrás de ella: no se ve.
+            if far.iter().any(|z| *z < FAR * -0.97) {
+                return None;
+            }
+            let plot = Plot::new(&c, s.uv, sheet, size, 0.0)?;
+            Some((far.iter().sum(), Ready { plot, tint: s.tint.map(|v| (v.clamp(0.0, 1.0) * 256.0) as i16), mix: s.mix }))
         })
-    }
+        .collect();
+    order.sort_by(|a, b| b.0.total_cmp(&a.0));
+    order.into_iter().map(|o| o.1).collect()
+}
 
-    /// Cuántos puntos ocupa, más o menos.
-    pub(super) fn area(&self) -> f32 {
-        let k = (self.u[1] * self.v[2] - self.u[2] * self.v[1]).abs() / (self.near[0] * self.near[0]).max(1e-6);
-        self.size[0] * self.size[1] / k.max(1e-9)
-    }
-
+impl Ready {
     /// La parte que cae en unas filas.
-    pub(super) fn paint(&self, sheet: &Picture, band: &mut Band) {
-        let (w, top) = (band.w, band.top);
-        let first = top.max(self.rows[0].max(0.0) as usize);
-        let last = (top + band.spans.len()).min(self.rows[1].max(0.0) as usize + 1);
-        for y in first..last {
-            let py = y as f32 + 0.5;
-            let at = |p: [f32; 3]| [p[0] + p[2] * py, p[1]];
-            let (n, u, v) = (at(self.near), at(self.u), at(self.v));
-            // De qué columna a qué columna está dentro del dibujo.
-            let (mut from, mut to) = (0.0f32, w as f32);
-            let [wide, tall] = self.size;
-            for [k, by] in [u, [n[0] * wide - u[0], n[1] * wide - u[1]], v, [n[0] * tall - v[0], n[1] * tall - v[1]]] {
-                if by.abs() < 1e-9 {
-                    if k < 0.0 {
-                        to = from;
-                    }
-                } else if by > 0.0 {
-                    from = from.max(-k / by);
-                } else {
-                    to = to.min(-k / by);
-                }
-            }
-            let (a, b) = ((from - 0.5).ceil().max(0.0) as usize, (to - 0.5).ceil().clamp(0.0, w as f32) as usize);
-            if a >= b {
-                continue;
-            }
-            band.mark(y - top, a, b);
-            let row = (y - top) * w;
-            let still = if self.flat { 1.0 / (n[0] + n[1] * (a + b) as f32 * 0.5) } else { 0.0 };
-            for (x, (old, &before)) in (a..b).zip(band.color[row + a..row + b].iter_mut().zip(&band.near[row + a..row + b])) {
-                let px = x as f32 + 0.5;
-                let here = n[0] + n[1] * px;
-                if here <= before {
-                    continue;
-                }
-                let k = if self.flat { still } else { 1.0 / here };
-                let (i, j) = (((u[0] + u[1] * px) * k).min(wide - 0.01) as usize, ((v[0] + v[1] * px) * k).min(tall - 0.01) as usize);
-                let from = sheet.px[(self.from[1] + j) * sheet.w + self.from[0] + i];
-                if from[3] > 0 {
-                    self.blend(from, old);
-                }
-            }
+    pub(super) fn paint(&self, sheet: &Picture, slate: &mut Slate) {
+        match self.mix {
+            Mix::Cut => self.plot.each(sheet, slate, Veil::<0>(self.tint)),
+            Mix::Soft => self.plot.each(sheet, slate, Veil::<1>(self.tint)),
+            Mix::Glow => self.plot.each(sheet, slate, Veil::<2>(self.tint)),
         }
-    }
-
-    fn blend(&self, px: Rgba, old: &mut Rgba) {
-        let mut a = (u32::from(px[3]) * self.tint[3] + 128) >> 8;
-        if a == 0 || (self.mix == Mix::Cut && a < 128) {
-            return;
-        }
-        if self.mix == Mix::Cut {
-            a = 255;
-        }
-        let lit = |i: usize| (u32::from(px[i]) * self.tint[i] >> 8) * a;
-        // La luz que se suma también tiene que verse donde no hay nada.
-        let cover = if self.mix == Mix::Glow {
-            let mut most = 0;
-            for i in 0..3 {
-                let v = (lit(i) + 127) / 255;
-                most = most.max(v);
-                old[i] = (u32::from(old[i]) + v).min(255) as u8;
-            }
-            most
-        } else {
-            for i in 0..3 {
-                old[i] = ((lit(i) + u32::from(old[i]) * (255 - a) + 127) / 255) as u8;
-            }
-            a
-        };
-        old[3] += (((255 - u32::from(old[3])) * cover + 127) / 255) as u8;
     }
 }
 
-impl Canvas {
-    /// Los que se ven, del más lejano al más cercano.
-    pub(super) fn ready(&self, all: &[Sprite], view: View) -> Vec<Ready> {
-        let eye = view.eye();
-        let middle = [self.w as f32 / 2.0, self.h as f32 / 2.0];
-        let mut order: Vec<(f32, Ready)> = all
-            .iter()
-            .filter(|s| s.tint[3] > 0.004)
-            .filter_map(|s| {
-                let c = s.corners.map(&eye);
-                // Pegado a la cámara, o detrás de ella: no se ve.
-                if c.iter().any(|c| c[2] < FAR * -0.97) {
-                    return None;
-                }
-                Some((c.iter().map(|c| c[2]).sum::<f32>(), Ready::new(s, c.map(|[x, y, _, near]| [middle[0] + x, middle[1] + y, near]))?))
-            })
-            .collect();
-        order.sort_by(|a, b| b.0.total_cmp(&a.0));
-        order.into_iter().map(|o| o.1).collect()
+/// Cómo se pinta uno, con su tinte: 0 recortado, 1 con transparencia y 2 sumando
+/// luz.
+#[derive(Clone, Copy)]
+struct Veil<const MIX: u8>([i16; 4]);
+
+/// Por algo de 0 a 255, y entre 255.
+///
+/// # Safety
+/// Hace falta SSE2.
+#[inline(always)]
+unsafe fn part(v: __m128i, by: __m128i) -> __m128i {
+    unsafe {
+        let t = _mm_add_epi16(_mm_mullo_epi16(v, by), _mm_set1_epi16(128));
+        _mm_srli_epi16::<8>(_mm_add_epi16(t, _mm_srli_epi16::<8>(t)))
+    }
+}
+
+impl<const MIX: u8> Veil<MIX> {
+    /// Dos píxeles sobre otros dos.
+    ///
+    /// # Safety
+    /// Hace falta SSE2.
+    #[inline(always)]
+    unsafe fn two(self, art: __m128i, old: __m128i) -> __m128i {
+        unsafe {
+            let [r, g, b, a] = self.0;
+            let (tint, all) = (_mm_setr_epi16(r, g, b, a, r, g, b, a), _mm_set1_epi16(255));
+            // El sitio de la opacidad en cada color.
+            let own = _mm_setr_epi16(0, 0, 0, 255, 0, 0, 0, 255);
+            let c = _mm_srli_epi16::<8>(_mm_add_epi16(_mm_mullo_epi16(art, tint), _mm_set1_epi16(128)));
+            let mut a = _mm_shufflehi_epi16::<0xFF>(_mm_shufflelo_epi16::<0xFF>(c));
+            if MIX == 0 {
+                a = _mm_and_si128(_mm_cmpgt_epi16(a, _mm_set1_epi16(127)), all);
+            }
+            let new = part(_mm_or_si128(c, own), a);
+            if MIX < 2 {
+                return _mm_add_epi16(new, part(old, _mm_sub_epi16(all, a)));
+            }
+            // La luz que se suma también tiene que verse donde no hay nada: tapa lo
+            // que su color más fuerte.
+            let next = _mm_shufflehi_epi16::<0b11_00_10_01>(_mm_shufflelo_epi16::<0b11_00_10_01>(new));
+            let last = _mm_shufflehi_epi16::<0b11_01_00_10>(_mm_shufflelo_epi16::<0b11_01_00_10>(new));
+            let most = _mm_max_epi16(new, _mm_max_epi16(next, last));
+            let cover = _mm_shufflehi_epi16::<0>(_mm_shufflelo_epi16::<0>(most));
+            let under = _mm_add_epi16(cover, part(old, _mm_sub_epi16(all, cover)));
+            let lit = _mm_add_epi16(old, new);
+            _mm_or_si128(_mm_and_si128(own, under), _mm_andnot_si128(own, _mm_min_epi16(lit, all)))
+        }
+    }
+}
+
+impl<const MIX: u8> Ink for Veil<MIX> {
+    const SOLID: bool = false;
+    const HOLES: bool = true;
+
+    #[inline(always)]
+    unsafe fn over(self, art: __m128i, old: __m128i) -> (__m128i, __m128i) {
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let low = self.two(_mm_unpacklo_epi8(art, zero), _mm_unpacklo_epi8(old, zero));
+            let high = self.two(_mm_unpackhi_epi8(art, zero), _mm_unpackhi_epi8(old, zero));
+            (_mm_packus_epi16(low, high), _mm_set1_epi32(-1))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Quad;
+    use super::super::{Canvas, Look, Quad, Scene};
     use super::*;
 
     fn one(mix: Mix, alpha: f32, back: bool) -> [u8; 4] {
@@ -199,7 +158,7 @@ mod tests {
         far.tint = [0.0, 0.0, 1.0, 1.0];
         far.mix = Mix::Cut;
         let all = if back { vec![s, far] } else { vec![s] };
-        Canvas::default().render_with(&[], &[], &all, &sheet, view, 9, 9, 2).at(4, 4)
+        Canvas::default().render(&Scene { quads: &[], textures: &[], sprites: &all, sheet: &sheet, view, size: [9, 9], soft: 2 }).at(4, 4)
     }
 
     /// Da igual en qué orden lleguen, y sobre la nada no se oscurecen.
@@ -228,9 +187,9 @@ mod tests {
         let [r, u, f] = view.axes();
         let square = |z: f32| [[-8.0, 8.0], [8.0, 8.0], [8.0, -8.0], [-8.0, -8.0]].map(|[x, y]: [f32; 2]| -> V3 { std::array::from_fn(|i| r[i] * x + u[i] * y + f[i] * z) });
         for (z, seen) in [(3.0, [0, 0, 250, 255]), (-3.0, [200, 100, 0, 255])] {
-            let body = Quad { corners: square(0.0), uv: [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]], texture: 0, glow: true };
+            let body = Quad { at: Quad::sides(square(0.0)), uv: [0.0, 0.0, 4.0, 4.0], texture: 0, glow: true, look: Look::Full, closed: 0 };
             let s = Sprite { corners: square(z), uv: [0.0, 0.0, 4.0, 4.0], tint: [1.0; 4], mix: Mix::Cut };
-            let p = Canvas::default().render_with(&[body], &[&blue], &[s], &sheet, view, 9, 120, 2);
+            let p = Canvas::default().render(&Scene { quads: &[body], textures: &[&blue], sprites: &[s], sheet: &sheet, view, size: [9, 120], soft: 2 });
             assert_eq!([5, 60, 115].map(|y| p.at(4, y)), [seen; 3], "a {z}");
         }
     }

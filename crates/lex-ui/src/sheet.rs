@@ -5,7 +5,7 @@ use egui::{Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, ScrollArea, Sen
 use lex_core::{Config, Kind, Module, Setting, Value, catalog};
 
 use crate::hud::{self, HudData};
-use crate::kit::{self, BACK, CARD, DIM, FAINT, HAIR, Kit, Look, RED, SIDE, SMALL, TEXT, WHITE, mark, mix, module_icon, plain, sign, strong, text};
+use crate::kit::{self, BACK, CARD, CARD_HI, DIM, FAINT, GREEN, HAIR, Kit, Look, RED, SIDE, SMALL, TEXT, WHITE, mark, mix, module_icon, plain, sign, strong, text, tint};
 use crate::picker::{Picker, swatch};
 
 /// Lo que ha pasado en la hoja durante un fotograma.
@@ -28,6 +28,21 @@ pub struct Sheet {
     painting: Option<bool>,
     /// «Copiado», «Ese código no vale»…, y hasta cuándo se enseña.
     note: (&'static str, f64),
+    board: Board,
+}
+
+/// El tablero de sonidos: de cuál de los ajustes se elige, el último que se ha oído y
+/// cuándo, y el volumen con el que se oyó.
+#[derive(Default)]
+struct Board {
+    which: usize,
+    heard: Option<(usize, f64)>,
+    volume: Option<f32>,
+}
+
+/// Un ajuste que es elegir un sonido.
+fn is_sound(s: &Setting) -> bool {
+    matches!(s.kind, Kind::Choice(all) if all == catalog::HIT_SOUNDS)
 }
 
 const NAMETAG: &str = "Nombre en F5";
@@ -65,7 +80,7 @@ impl Sheet {
     /// el que se enseña.
     pub fn group(mut modules: Vec<usize>) -> Self {
         let module = if modules.is_empty() { 0 } else { modules.remove(0) };
-        Sheet { module, others: modules, more: false, waiting: None, picking: None, mirror: true, painting: None, note: ("", 0.0) }
+        Sheet { module, others: modules, more: false, waiting: None, picking: None, mirror: true, painting: None, note: ("", 0.0), board: Board::default() }
     }
 
     /// Una vuelta atrás dentro de la hoja. `false` si no había nada abierto.
@@ -155,13 +170,16 @@ impl Sheet {
     fn groups(&mut self, ui: &mut Ui, kit: &mut Kit, config: &mut Config, w: f32, out: &mut Outcome) {
         let i = self.module;
         let m = &config.modules[i];
-        let pick = |style: bool, extra: bool| -> Vec<usize> { (0..m.settings.len()).filter(|&s| m.settings[s].style == style && m.settings[s].extra == extra && m.shows(&m.settings[s])).collect() };
+        let pick = |style: bool, extra: bool| -> Vec<usize> { (0..m.settings.len()).filter(|&s| m.settings[s].style == style && m.settings[s].extra == extra && !is_sound(&m.settings[s]) && m.shows(&m.settings[s])).collect() };
         let (own, style) = (pick(false, false), pick(true, false));
         let rest: Vec<usize> = [pick(false, true), pick(true, true)].concat();
         for (title, group) in [("", own), ("Aspecto", style)] {
             if !group.is_empty() {
                 self.group_of(ui, kit, config, title, &group, w, out);
             }
+        }
+        if config.modules[i].settings.iter().any(is_sound) {
+            self.sounds(ui, kit, &mut config.modules[i], w, out);
         }
         if !rest.is_empty() {
             let (id, row) = ui.allocate_space(vec2(w, 40.0));
@@ -210,6 +228,104 @@ impl Sheet {
                     m.gather();
                 }
             }
+        }
+    }
+
+    /// Los sonidos, a la vista: cada uno se puede oír antes de elegirlo. Arriba, para qué
+    /// es el que se elige.
+    fn sounds(&mut self, ui: &mut Ui, kit: &mut Kit, m: &mut Module, w: f32, out: &mut Outcome) {
+        const HEAD: f32 = 62.0;
+        const TILE: f32 = 34.0;
+        const GAP: f32 = 6.0;
+        let which: Vec<usize> = (0..m.settings.len()).filter(|&s| is_sound(&m.settings[s])).collect();
+        self.board.which = self.board.which.min(which.len() - 1);
+        let volume = m.float("Volumen");
+        let time = ui.input(|i| i.time);
+        // Sin elegir ninguno, al golpear suena lo de siempre.
+        let called = |setting: &str, i: usize| if i == 0 && setting == "Al golpear" { "El del juego" } else { catalog::HIT_SOUNDS.get(i).unwrap_or(&"") };
+        let rows = catalog::HIT_SOUNDS.len().div_ceil(2) as f32;
+        let at = panel(ui, w, &[HEAD + rows * (TILE + GAP) + 8.0]);
+        if self.board.volume.is_none() && ui.rect_contains_pointer(at) {
+            // Que el primero también suene al instante.
+            lex_sound::prepare(catalog::HIT_SOUNDS[1]);
+            self.board.volume = Some(volume);
+        }
+
+        let bar = Rect::from_min_size(at.min + vec2(10.0, 10.0), vec2(w - 20.0, 44.0));
+        ui.painter().rect_filled(bar, 10.0, Color32::from_black_alpha(70));
+        let part = bar.width() / which.len() as f32;
+        for (k, &s) in which.iter().enumerate() {
+            let b = Rect::from_min_size(bar.min + vec2(k as f32 * part, 0.0), vec2(part, bar.height()));
+            let id = ui.scope_id().with(("para", k));
+            let response = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let hot = kit.hover(ui, id, response.hovered());
+            let lit = kit.ease(ui, id.with("elegido"), self.board.which == k, 0.14);
+            let p = ui.painter();
+            p.rect_filled(b.shrink(3.0), 8.0, Color32::from_white_alpha((12.0 * hot + 26.0 * lit) as u8));
+            text(p, pos2(b.center().x, b.top() + 15.0), Align2::CENTER_CENTER, m.settings[s].label, plain(11.5), mix(FAINT, DIM, hot.max(lit)));
+            text(p, pos2(b.center().x, b.top() + 30.0), Align2::CENTER_CENTER, called(m.settings[s].name, m.choice(m.settings[s].name)), strong(12.5), mix(mix(DIM, WHITE, hot), WHITE, lit));
+            if response.clicked() {
+                self.board.which = k;
+            }
+        }
+
+        let name = m.settings[which[self.board.which]].name;
+        let now = m.choice(name);
+        let mut hear = None;
+        let side = (w - 20.0 - GAP) / 2.0;
+        for i in 0..catalog::HIT_SOUNDS.len() {
+            let b = Rect::from_min_size(at.min + vec2(10.0 + (i % 2) as f32 * (side + GAP), HEAD + (i / 2) as f32 * (TILE + GAP)), vec2(side, TILE));
+            let b = kit::snap(ui, b);
+            let id = ui.scope_id().with(("sonido", i));
+            let response = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            // Encima, el botón de oírlo: no lo elige.
+            let round = pos2(b.left() + 18.0, b.center().y);
+            let listen = (i > 0).then(|| ui.interact(Rect::from_center_size(round, Vec2::splat(30.0)), id.with("oir"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand));
+            let hot = kit.hover(ui, id, response.hovered());
+            let on = kit.ease(ui, id.with("elegido"), now == i, 0.14);
+            let p = ui.painter();
+            p.rect(b, 9.0, mix(CARD_HI, WHITE, 0.05 * hot), Stroke::new(kit::line(ui, 1.0 + 0.5 * on), mix(HAIR, GREEN, on)), StrokeKind::Inside);
+            let mut left = b.left() + 12.0;
+            if let Some(listen) = listen {
+                // Mientras suena, el botón se enciende y se apaga con él.
+                let sounding = self.board.heard.filter(|h| h.0 == i).map_or(0.0, |h| 1.0 - ((time - h.1) / 0.55).clamp(0.0, 1.0) as f32);
+                let over = kit.hover(ui, id.with("oir"), listen.hovered());
+                let p = ui.painter();
+                if sounding > 0.0 {
+                    p.circle_filled(round, 11.0 + 6.0 * (1.0 - sounding), tint(kit.accent, 0.35 * sounding));
+                    ui.ctx().request_repaint();
+                }
+                p.circle_filled(round, 11.0, mix(Color32::from_white_alpha(16), kit.accent, over.max(sounding)));
+                kit::icon(p, round + vec2(0.5, 0.0), 11.0, sign::PLAY, WHITE);
+                if listen.hovered() {
+                    kit.tip(Rect::from_center_size(round, Vec2::splat(24.0)), "Escuchar");
+                }
+                if listen.clicked() {
+                    hear = Some(i);
+                }
+                left = b.left() + 36.0;
+            }
+            let p = ui.painter();
+            text(p, pos2(left, b.center().y), Align2::LEFT_CENTER, called(name, i), if now == i { strong(12.5) } else { plain(12.5) }, mix(mix(DIM, WHITE, hot), WHITE, on));
+            if on > 0.0 {
+                mark(p, pos2(b.right() - 14.0, b.center().y), 12.0, sign::CHECK, GREEN.gamma_multiply(on));
+            }
+            if response.clicked() {
+                if now != i {
+                    m.set(name, Value::Choice(i));
+                    out.changed = true;
+                }
+                hear = Some(i).filter(|i| *i > 0);
+            }
+        }
+        // Al soltar la barra del volumen, cómo suena así el que está puesto.
+        if self.board.volume.is_some_and(|v| v != volume) && !ui.input(|i| i.pointer.any_down()) {
+            self.board.volume = Some(volume);
+            hear = hear.or(Some(now).filter(|i| *i > 0));
+        }
+        if let Some(i) = hear {
+            lex_sound::play(catalog::HIT_SOUNDS[i], volume);
+            self.board.heard = Some((i, time));
         }
     }
 

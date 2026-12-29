@@ -17,6 +17,7 @@ dev = []
 lex-core.workspace = true
 lex-ui.workspace = true
 lex-pack.workspace = true
+lex-sound.workspace = true
 lex-cosmetics.workspace = true
 serde.workspace = true
 serde_json.workspace = true

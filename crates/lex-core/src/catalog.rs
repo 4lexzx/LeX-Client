@@ -24,7 +24,7 @@ pub const FRAMES: &[&str] = &["Sin marco", "Como la barra", "Oscuro"];
 pub const SIDES: &[&str] = &["A los dos lados", "A la izquierda", "A la derecha"];
 pub const HEARTS: &[&str] = &["Corazones", "Corazón y número"];
 pub const LETTERS: &[&str] = &["Moderna", "Minecraft"];
-pub const HIT_SOUNDS: &[&str] = &["Ninguno", "Campana", "Pop", "Cristal", "Moneda", "Clic", "Golpe seco", "Láser", "Doble campana", "Triunfo"];
+pub const HIT_SOUNDS: &[&str] = &["Ninguno", "Campana", "Pop", "Cristal", "Moneda", "Clic", "Golpe seco", "Láser", "Doble campana", "Triunfo", "Flecha", "Espadazo", "Madera", "Tambor", "Burbuja", "Crítico"];
 
 /// Aspecto común de cada elemento del HUD. Lo habitual a la vista y el resto
 /// plegado.
@@ -238,10 +238,11 @@ fn pvp_modules(add: &mut dyn FnMut(Builder)) {
     ]).words("health indicator corazones"));
     add(module("Color de golpe", Pvp, "Color con el que brilla quien recibe un golpe").on().with(vec![color("Color", rgba(64, 166, 255, 178)), toggle("RGB", false)]).words("hit color"));
     add(module("Marcador de golpe", Pvp, "Una marca en la mira cuando aciertas").with(vec![color("Color", Color::WHITE), slider("Tamaño", 1.0, 0.5, 2.5, 0.1, "×")]).words("hitmarker"));
-    add(module("Sonidos de combate", Pvp, "Un sonido al acertar y otro al conseguir una baja").with(vec![
+    add(module("Sonidos de combate", Pvp, "Un sonido al golpear a un jugador y otro al conseguir una baja").with(vec![
+        slider("Volumen", 0.5, 0.05, 1.0, 0.05, ""),
+        toggle("Solo el tuyo", true).help("Quita el sonido normal del juego cuando golpeas a un jugador"),
         choice("Al golpear", 5, HIT_SOUNDS),
         choice("Al conseguir una baja", 1, HIT_SOUNDS),
-        slider("Volumen", 0.5, 0.05, 1.0, 0.05, ""),
     ]).words("hit sound"));
     add(module("Hitbox", Pvp, "La caja en la que se puede golpear a cada jugador").with(vec![
         color("Color", Color::WHITE),
@@ -299,7 +300,10 @@ fn visual_modules(add: &mut dyn FnMut(Builder)) {
     add(module("Sin balanceo", Visual, "La cámara no se mueve al andar").game(&[Fixed("gfx_viewbobbing", 0.0)]).words("bobbing"));
     add(module("Sin mano", Visual, "Oculta tu mano").game(&[Fixed("gfx_hidehand", 1.0)]));
     add(module("Sin mareos", Visual, "Sin la distorsión de portales y náuseas ni los pulsos de oscuridad").game(&[Fixed("screen_distortion", 0.0), Fixed("darkness_effect_modifier", 0.0)]).words("nausea distorsion portal"));
-    add(module("Sin partículas de poción", Visual, "Las de tus pociones no te tapan la vista en primera persona. En F5 y a los demás se les ven").on().words("efectos remolinos burbujas potion particles"));
+    add(module("Primera persona limpia", Visual, "Con tus ojos no ves tus propias partículas, que tapan y parecen golpes. En F5 siguen ahí").on().with(vec![
+        toggle("Tu estela", true).label("Quitar tu estela").help("Las pisadas y lo que dejas al pasar. Las auras solo se ven en F5"),
+        toggle("Tus pociones", true).label("Quitar las de tus pociones").help("Los remolinos de los efectos. Los demás te los siguen viendo"),
+    ]).words("sin partículas auras pisadas fuego efectos remolinos burbujas potion particles first person"));
     add(module("Interfaz transparente", Visual, "La barra de objetos y el resto del HUD del juego, más transparentes").with(vec![slider("Opacidad", 0.6, 0.1, 1.0, 0.05, "")]).game(&[From("gfx_interface_opacity", "Opacidad", 1.0)]));
     add(module("Chat", Visual, "Tamaño de la letra y fondo del chat").with(vec![slider("Fondo", 0.3, 0.0, 1.0, 0.05, ""), slider("Letra", 12.0, 8.0, 24.0, 1.0, "").label("Tamaño de letra")]).game(&[From("gfx_chat_background_opacity", "Fondo", 1.0), From("chat_font_size", "Letra", 1.0)]).words("mensajes"));
     add(module("Sin ayudas", Visual, "Quita los consejos y los nombres de teclas de la pantalla").game(&[Fixed("gfx_hide_tooltips", 1.0), Fixed("game_tips_enabled", 0.0), Fixed("show_control_tips", 0.0)]).words("tooltips consejos tutorial"));

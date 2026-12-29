@@ -25,10 +25,43 @@ struct Slot {
     fence: u64,
     /// Recursos que la tarjeta aún puede estar leyendo.
     trash: Vec<ID3D12Resource>,
+    arena: Arena,
+}
+
+/// Memoria intermedia para subir imágenes. Se aprovecha de un fotograma a otro: pedirla
+/// y soltarla sesenta veces por segundo, con tu personaje moviéndose en el menú, era más
+/// caro que subir la imagen.
+#[derive(Default)]
+pub struct Arena {
+    buffer: Option<ID3D12Resource>,
+    /// Dónde escribe el procesador: siempre está abierta.
+    to: usize,
+    size: usize,
+    used: usize,
+}
+
+impl Arena {
+    /// Un hueco: de qué memoria, a qué altura y por dónde se escribe. Si no cabe se pide
+    /// una mayor, y la de antes se conserva en `trash` mientras la tarjeta la lea.
+    fn room(&mut self, device: &ID3D12Device, bytes: usize, trash: &mut Vec<ID3D12Resource>) -> Result<(&ID3D12Resource, usize, *mut u8)> {
+        let mut from = self.used.next_multiple_of(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as usize);
+        if self.buffer.is_none() || from + bytes > self.size {
+            trash.extend(self.buffer.take());
+            let size = (bytes.max(self.size) * 5 / 4).next_multiple_of(0x1_0000);
+            let buffer = upload(device, size)?;
+            let mut to = std::ptr::null_mut();
+            unsafe { buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut to))? };
+            (self.buffer, self.to, self.size, from) = (Some(buffer), to as usize, size, 0);
+        }
+        self.used = from + bytes;
+        let buffer = self.buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
+        Ok((buffer, from, (self.to + from) as *mut u8))
+    }
 }
 
 struct Texture {
     resource: ID3D12Resource,
+    size: [u32; 2],
     slot: u32,
     nearest: bool,
     /// Sin transparencia, diga lo que diga la imagen.
@@ -114,31 +147,35 @@ pub fn upload(device: &ID3D12Device, bytes: usize) -> Result<ID3D12Resource> {
     out.ok_or_else(windows::core::Error::empty)
 }
 
-/// Copia `rgba` a un trozo de `texture` a través de memoria intermedia, que se
-/// devuelve para conservarla hasta que la tarjeta termine.
-#[allow(clippy::too_many_arguments)]
-pub fn copy_pixels(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource, level: u32, format: DXGI_FORMAT, at: [u32; 2], size: [u32; 2], rgba: &[u8]) -> Result<ID3D12Resource> {
+/// Con qué se sube una imagen: el dispositivo, la lista de órdenes de este fotograma, su
+/// memoria intermedia y lo que hay que conservar hasta que la tarjeta termine.
+pub struct Lift<'a> {
+    pub device: &'a ID3D12Device,
+    pub list: &'a ID3D12GraphicsCommandList,
+    pub arena: &'a mut Arena,
+    pub trash: &'a mut Vec<ID3D12Resource>,
+}
+
+/// Copia `rgba` a un trozo de `texture`.
+pub fn copy_pixels(with: &mut Lift, texture: &ID3D12Resource, level: u32, format: DXGI_FORMAT, at: [u32; 2], size: [u32; 2], rgba: &[u8]) -> Result<()> {
     let row = size[0] as usize * 4;
     let pitch = row.next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT as usize);
-    let buffer = upload(device, pitch * size[1] as usize)?;
+    let (buffer, from, to) = with.arena.room(with.device, pitch * size[1] as usize, with.trash)?;
     unsafe {
-        let mut to = std::ptr::null_mut();
-        buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut to))?;
         for y in 0..size[1] as usize {
-            std::ptr::copy_nonoverlapping(rgba[y * row..].as_ptr(), to.cast::<u8>().add(y * pitch), row);
+            std::ptr::copy_nonoverlapping(rgba[y * row..].as_ptr(), to.add(y * pitch), row);
         }
-        buffer.Unmap(0, None);
         let source = D3D12_TEXTURE_COPY_LOCATION {
-            pResource: std::mem::transmute_copy(&buffer),
+            pResource: std::mem::transmute_copy(buffer),
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: 0, Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: size[0], Height: size[1], Depth: 1, RowPitch: pitch as u32 } },
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: from as u64, Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: size[0], Height: size[1], Depth: 1, RowPitch: pitch as u32 } },
             },
         };
         let target = D3D12_TEXTURE_COPY_LOCATION { pResource: std::mem::transmute_copy(texture), Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: level } };
-        list.CopyTextureRegion(&target, at[0], at[1], 0, &source, None);
+        with.list.CopyTextureRegion(&target, at[0], at[1], 0, &source, None);
     }
-    Ok(buffer)
+    Ok(())
 }
 
 pub fn barrier(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES) {
@@ -153,7 +190,7 @@ impl Dx12 {
                 device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: SLOTS, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0 })?;
             let targets = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 1, ..Default::default() })?;
             let slots = (0..RING)
-                .map(|_| Ok(Slot { allocator: device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?, fence: 0, trash: Vec::new() }))
+                .map(|_| Ok(Slot { allocator: device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?, fence: 0, trash: Vec::new(), arena: Arena::default() }))
                 .collect::<Result<Vec<_>>>()?;
             let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &slots[0].allocator, None)?;
             list.Close()?;
@@ -218,16 +255,19 @@ impl Dx12 {
             slot.allocator.Reset()?;
             self.list.Reset(&slot.allocator, None)?;
 
+            // Lo que hubiera en ella ya se ha leído.
+            let mut arena = std::mem::take(&mut slot.arena);
+            arena.used = 0;
             let mut trash = Vec::new();
             for (id, deltas) in std::mem::take(&mut frame.textures.set) {
                 for delta in deltas {
-                    self.texture(id, &delta, &mut trash)?;
+                    self.texture(id, &delta, &mut arena, &mut trash)?;
                 }
             }
             if let Some(shapes) = frame.shapes {
                 self.upload(shapes, frame.scale, desc.Width as i32, desc.Height as i32)?;
             }
-            self.live.record(&self.device, &self.list, &mut trash);
+            self.live.record(&mut Lift { device: &self.device, list: &self.list, arena: &mut arena, trash: &mut trash });
             if self.draws.iter().any(|d| d.texture == LIVE) {
                 self.mirror(&target, &desc, &mut trash)?;
             } else if let Some(old) = self.textures.remove(&LIVE) {
@@ -254,6 +294,7 @@ impl Dx12 {
             let slot = &mut self.slots[self.frame];
             slot.fence = self.value;
             slot.trash = trash;
+            slot.arena = arena;
             Ok(())
         }
     }
@@ -277,7 +318,7 @@ impl Dx12 {
                 let mut cpu = self.views.GetCPUDescriptorHandleForHeapStart();
                 cpu.ptr += slot as usize * self.view_step;
                 self.device.CreateShaderResourceView(&resource, None, cpu);
-                if let Some(old) = self.textures.insert(LIVE, Texture { resource, slot, nearest: false, solid: true }) {
+                if let Some(old) = self.textures.insert(LIVE, Texture { resource, size: [desc.Width as u32, desc.Height], slot, nearest: false, solid: true }) {
                     trash.push(old.resource);
                     self.free.insert(0, old.slot);
                 }
@@ -291,7 +332,7 @@ impl Dx12 {
         }
     }
 
-    unsafe fn texture(&mut self, id: TextureId, delta: &egui::epaint::ImageDelta, trash: &mut Vec<ID3D12Resource>) -> Result<()> {
+    unsafe fn texture(&mut self, id: TextureId, delta: &egui::epaint::ImageDelta, arena: &mut Arena, trash: &mut Vec<ID3D12Resource>) -> Result<()> {
         unsafe {
             let ImageData::Color(image) = &delta.image;
             let size = [image.resolution()[0] as u32, image.resolution()[1] as u32];
@@ -299,11 +340,15 @@ impl Dx12 {
                 return Ok(());
             }
             let pixels = std::slice::from_raw_parts(image.pixels().as_ptr().cast::<u8>(), image.pixels().len() * 4);
-            let mut at = [0, 0];
-            if let Some(pos) = delta.pos {
-                at = [pos[0] as u32, pos[1] as u32];
-                let Some(t) = self.textures.get(&id) else { return Ok(()) };
+            let nearest = delta.options.magnification == TextureFilter::Nearest;
+            let at = delta.pos.map_or([0, 0], |p| [p[0] as u32, p[1] as u32]);
+            // Una imagen nueva del mismo tamaño, como la de tu personaje, va en la misma
+            // textura: lo que ya se ha mandado a dibujar con ella se dibuja antes.
+            let old = self.textures.get(&id).filter(|t| delta.pos.is_some() || (t.size, t.nearest, t.solid) == (size, nearest, false));
+            if let Some(t) = old {
                 barrier(&self.list, &t.resource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            } else if delta.pos.is_some() {
+                return Ok(());
             } else {
                 let desc = D3D12_RESOURCE_DESC {
                     Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -323,14 +368,13 @@ impl Dx12 {
                 let mut cpu = self.views.GetCPUDescriptorHandleForHeapStart();
                 cpu.ptr += slot as usize * self.view_step;
                 self.device.CreateShaderResourceView(&resource, None, cpu);
-                let nearest = delta.options.magnification == TextureFilter::Nearest;
-                if let Some(old) = self.textures.insert(id, Texture { resource, slot, nearest, solid: false }) {
+                if let Some(old) = self.textures.insert(id, Texture { resource, size, slot, nearest, solid: false }) {
                     trash.push(old.resource);
                     self.free.insert(0, old.slot);
                 }
             }
             let resource = &self.textures[&id].resource;
-            trash.push(copy_pixels(&self.device, &self.list, resource, 0, DXGI_FORMAT_R8G8B8A8_UNORM, at, size, pixels)?);
+            copy_pixels(&mut Lift { device: &self.device, list: &self.list, arena, trash }, resource, 0, DXGI_FORMAT_R8G8B8A8_UNORM, at, size, pixels)?;
             barrier(&self.list, resource, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             Ok(())
         }

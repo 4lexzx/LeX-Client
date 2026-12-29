@@ -442,6 +442,11 @@ impl Moves {
         Ok(Moves { bones, before })
     }
 
+    /// Ese hueso no se mueve por su cuenta.
+    pub fn is_still(&self, bone: usize) -> bool {
+        !matches!(self.bones.get(bone), Some(Some(_)))
+    }
+
     /// Las cuentas propias de este fotograma.
     pub fn prepare(&self, values: &mut Values) {
         for s in &self.before {

@@ -12,7 +12,7 @@ use crate::hook::scan::{self, Image};
 use crate::hook::x86;
 
 /// Sube cuando cambia la forma de buscar, para descartar lo guardado.
-const REVISION: u32 = 11;
+const REVISION: u32 = 12;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offsets {
@@ -32,6 +32,8 @@ pub struct Offsets {
     pub poses: Option<Poses>,
     /// La función con la que un jugador ataca a alguien.
     pub attack: Option<u32>,
+    /// Por donde pasa todo lo que suena.
+    pub sound: Option<u32>,
 }
 
 /// Cómo calcula el juego la postura de cada criatura que dibuja.
@@ -140,7 +142,7 @@ impl Offsets {
             let query = find_query(image);
             (packs.join().unwrap_or(None), query)
         });
-        Self { revision: REVISION, stamp: image.stamp, packs, query, name: find_name(image), bounds: find_bounds(image), hands: find_hands(image), items: find_items(image), held: find_held(image), tags: find_tags(image), poses: find_poses(image), attack: find_attack(image) }
+        Self { revision: REVISION, stamp: image.stamp, packs, query, name: find_name(image), bounds: find_bounds(image), hands: find_hands(image), items: find_items(image), held: find_held(image), tags: find_tags(image), poses: find_poses(image), attack: find_attack(image), sound: find_sound(image) }
     }
 
     fn complete(&self) -> bool {
@@ -161,6 +163,7 @@ impl Offsets {
             ("posturas", self.poses.is_some()),
             ("ahorro con mucha gente", self.poses.as_ref().is_some_and(|p| p.crowd.is_some())),
             ("golpes al instante", self.attack.is_some()),
+            ("quitar el sonido normal de los golpes", self.sound.is_some()),
         ];
         all.into_iter().filter(|a| !a.1).map(|a| a.0).collect()
     }
@@ -176,6 +179,7 @@ impl Offsets {
         self.held = self.held.take().or(old.held);
         self.tags = self.tags.or(old.tags);
         self.attack = self.attack.or(old.attack);
+        self.sound = self.sound.or(old.sound);
         match (&mut self.poses, old.poses) {
             (Some(new), Some(old)) => new.crowd = new.crowd.take().or(old.crowd),
             (new, old) => *new = new.take().or(old),
@@ -617,6 +621,27 @@ fn find_attack(image: &Image) -> Option<u32> {
     Some(one)
 }
 
+/// El motor de sonido, cuando se le pide uno. No deja que el mismo suene dos veces a la
+/// vez en el mismo sitio, y para eso apunta cada uno con esta huella; y es la única que
+/// con ella empieza preparando un «no» (−1) y mirando si el motor está apagado.
+fn find_sound(image: &Image) -> Option<u32> {
+    let print = 0xCBF2_9CE4_8422_2325_u64.to_le_bytes();
+    let mut found: Vec<u32> = image
+        .find_code(&print)
+        .into_iter()
+        .filter_map(|at| {
+            let start = image.function(at)?.start;
+            let head = image.up_to(start, 0x40);
+            let no = head.windows(7).position(|w| w[0] & 0xFE == 0x48 && w[1] == 0xC7 && w[2] & 0xF8 == 0xC0 && w[3..] == [0xFF; 4])?;
+            // cmp byte [motor+x],0
+            head[no + 7..].windows(7).take(13).any(|w| w[0] == 0x80 && w[1] & 0xF8 == 0xB8 && w[4..] == [0; 3]).then_some(start)
+        })
+        .collect();
+    found.dedup();
+    let [one] = found[..] else { return None };
+    Some(one)
+}
+
 /// `query.get_name` responde con la huella que guarda la entidad:
 /// `mov rax,[rdx+entidad]`, `test`, `je`, `mov rcx,[rax+x]`.
 fn find_name(image: &Image) -> Option<u32> {
@@ -654,6 +679,7 @@ mod tests {
         assert!(found.poses.is_some(), "no se encontró la postura de las criaturas");
         assert!(found.poses.as_ref().is_some_and(|p| p.crowd.is_some()), "no se encontró cómo se dibuja a muchos de una vez");
         assert!(found.attack.is_some(), "no se encontró con qué ataca un jugador");
+        assert!(found.sound.is_some(), "no se encontró por dónde pasan los sonidos");
         assert!(found.complete());
 
         // Como lo deja otro LeX: lo que gira los objetos llama a otro sitio, y lo

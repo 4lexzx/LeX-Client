@@ -470,6 +470,20 @@ mod tests {
 
     /// Al cambiar de paquetes con el juego abierto queda igual que hecho de nuevo
     /// sobre los de ahora, y no sobra nada de los de antes.
+    /// Dos partes del paquete con el mismo nombre se pisarían la una a la otra.
+    #[test]
+    fn nobody_shares_a_name() {
+        let (_, own) = ours(&Wearing::new());
+        let mut seen = std::collections::BTreeMap::new();
+        for (i, line) in own["scripts"]["initialize"].as_array().unwrap().iter().enumerate() {
+            for part in line.as_str().unwrap().split(';').filter_map(|p| p.split_once('=')) {
+                let name = part.0.trim().to_string();
+                assert_eq!(*seen.entry(name.clone()).or_insert(i), i, "{name}");
+            }
+        }
+        assert!(seen.len() > 200, "{}", seen.len());
+    }
+
     #[test]
     fn moves_over_to_other_packs() {
         let dir = std::env::temp_dir().join(format!("lex-mudanza-{}", std::process::id()));

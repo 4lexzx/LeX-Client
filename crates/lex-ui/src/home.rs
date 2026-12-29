@@ -9,7 +9,7 @@ use lex_core::Config;
 use lex_cosmetics::catalog::{self, Slot};
 use lex_cosmetics::stage::{Act, Portrait};
 
-use crate::closet::{Doll, Dress, SLOTS, glow, image, slot_icon};
+use crate::closet::{Doll, Dress, SLOTS, glow, image, slot_icon, turned};
 use crate::hud;
 use crate::skins::Skins;
 use crate::kit::{self, BACK, CARD, DIM, FAINT, GREEN, HAIR, Kit, Look, RED, SMALL, TEXT, WHITE, hex, icon, mark, mix, module_icon, plain, sign, strong, text, tint};
@@ -265,7 +265,7 @@ impl Home {
         let response = ui.interact(stand.expand2(vec2(5.0, 0.0) * zoom), id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
         let dt = ui.input(|i| i.unstable_dt).min(0.05);
         if response.dragged() {
-            let by = -response.drag_delta().x * 0.55;
+            let by = turned(response.drag_delta().x);
             self.turned += by;
             self.spin = self.spin * 0.7 + by / dt.max(1e-3) * 0.3;
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);

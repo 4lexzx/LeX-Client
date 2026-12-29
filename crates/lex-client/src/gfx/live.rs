@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
-use super::dx12::{barrier, copy_pixels};
+use super::dx12::{Lift, barrier, copy_pixels};
 use crate::hook::{Original, vtable};
 use crate::warning;
 
@@ -51,6 +51,12 @@ static BORING: [AtomicU64; 4096] = [const { AtomicU64::new(0) }; 4096];
 fn millis() -> u64 {
     (crate::now() * 1000.0) as u64 + 1
 }
+/// Los milisegundos al empezar este fotograma: el juego pregunta miles de veces en cada
+/// uno, y mirar el reloj en todas se nota.
+static NOW: AtomicU64 = AtomicU64::new(1);
+pub fn tick() {
+    NOW.store(millis(), Ordering::Relaxed);
+}
 fn recent(at: &AtomicU64, within: u64) -> bool {
     let at = at.load(Ordering::Relaxed);
     at != 0 && millis().saturating_sub(at) < within
@@ -80,7 +86,7 @@ fn look(resource: &ID3D12Resource) -> bool {
     let size = (d.Width as u32, d.Height);
     if let Some(i) = SIZES.iter().position(|s| *s == size) {
         let slot = &SLOTS[i];
-        slot.seen.store(millis(), Ordering::Relaxed);
+        slot.seen.store(NOW.load(Ordering::Relaxed), Ordering::Relaxed);
         let mut held = slot.texture.lock().unwrap_or_else(|e| e.into_inner());
         if held.as_ref().is_none_or(|h| h.as_raw() != resource.as_raw()) {
             *held = Some(resource.clone());
@@ -99,7 +105,7 @@ unsafe extern "system" fn create_view(this: *mut c_void, resource: *mut c_void, 
         return;
     }
     // Pasa miles de veces por fotograma: lo normal es salir por aquí.
-    let mark = resource as u64 | (millis() / 512 & 7);
+    let mark = resource as u64 | (NOW.load(Ordering::Relaxed) / 512 & 7);
     let place = &BORING[(resource as usize >> 5) % BORING.len()];
     if place.load(Ordering::Relaxed) == mark || !crate::active() {
         return;
@@ -137,7 +143,7 @@ pub struct Live12 {
 }
 
 impl Live12 {
-    pub fn record(&mut self, device: &ID3D12Device, list: &ID3D12GraphicsCommandList, trash: &mut Vec<ID3D12Resource>) {
+    pub fn record(&mut self, with: &mut Lift) {
         const USED: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0);
         for (i, slot) in SLOTS.iter().enumerate() {
             // Sin verla desde hace rato el juego la habrá soltado: se suelta también.
@@ -145,7 +151,7 @@ impl Live12 {
                 if let Ok(mut held) = slot.texture.try_lock()
                     && let Some(old) = held.take()
                 {
-                    trash.push(old);
+                    with.trash.push(old);
                 }
                 continue;
             }
@@ -163,21 +169,20 @@ impl Live12 {
                 }
                 continue;
             };
-            barrier(list, &texture, USED, D3D12_RESOURCE_STATE_COPY_DEST);
+            barrier(with.list, &texture, USED, D3D12_RESOURCE_STATE_COPY_DEST);
             // Todos los niveles de detalle: si no, de lejos se vería la de antes.
             for level in 0..u32::from(d.MipLevels.max(1)) {
                 let mut raw = image.px.clone();
                 if swap {
                     raw.iter_mut().for_each(|p| p.swap(0, 2));
                 }
-                match copy_pixels(device, list, &texture, level, format, [0, 0], [image.w as u32, image.h as u32], raw.as_flattened()) {
-                    Ok(buffer) => trash.push(buffer),
-                    Err(e) => warning!("textura en vivo {i}: {e}"),
+                if let Err(e) = copy_pixels(with, &texture, level, format, [0, 0], [image.w as u32, image.h as u32], raw.as_flattened()) {
+                    warning!("textura en vivo {i}: {e}");
                 }
                 image = image.half();
             }
-            barrier(list, &texture, D3D12_RESOURCE_STATE_COPY_DEST, USED);
-            trash.push(texture);
+            barrier(with.list, &texture, D3D12_RESOURCE_STATE_COPY_DEST, USED);
+            with.trash.push(texture);
         }
     }
 

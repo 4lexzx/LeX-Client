@@ -166,8 +166,6 @@ pub enum Nature {
     Walker,
     /// Por el suelo, y vuela cuando corres.
     Winged,
-    /// Corre a tu lado por el suelo; vuela si estás en el aire o lejos.
-    Runner,
     /// No se posa nunca.
     Flyer,
     /// Vuela, y de vez en cuando se te posa en la cabeza.
@@ -848,13 +846,11 @@ impl Brain {
         self.air = match nature {
             Nature::Winged if self.air => !(self.pace < 4.4 && s.ground && self.since > 0.8) || tricks,
             Nature::Winged => self.pace > 4.9 || left,
-            Nature::Runner if self.air => !(far < 3.0 && s.ground && self.since > 0.7) || tricks,
-            Nature::Runner => self.aloft > 0.6 || far > 6.5 || self.floor - self.at[1] > 1.6 || tricks,
             Nature::Lander if self.air => self.follow || !s.ground || self.still < 1.3 || tricks,
             Nature::Lander => self.follow || left,
             _ => true,
         };
-        let lands = matches!(nature, Nature::Winged | Nature::Runner | Nature::Lander);
+        let lands = matches!(nature, Nature::Winged | Nature::Lander);
         let on_ground = lands && !self.air && self.at[1] <= self.floor + 0.04;
         let curled = self.doing(Star::Curl) && self.since < self.long - 0.9;
         let down = on_ground || (curled && self.at[1] < self.floor + 0.35);
@@ -1267,9 +1263,9 @@ impl Brain {
 }
 
 impl Brain {
-    /// Zancadas por segundo a una velocidad: las grandes las dan más largas.
+    /// Zancadas por segundo a una velocidad: las de patas cortas dan más.
     pub fn steps(&self, v: f32) -> f32 {
-        (1.35 + v * 0.42) * if self.temper.nature == Nature::Runner { 0.74 } else { 1.0 }
+        (1.35 + v * 0.42) * self.temper.beat
     }
     /// A qué altura está el suelo respecto a tus pies.
     pub fn ground(&self) -> f32 {
@@ -1384,7 +1380,7 @@ mod tests {
     /// Yendo contigo también enseña algo de vez en cuando, sin parar ni perderse.
     #[test]
     fn it_shows_off_on_the_way_too() {
-        for (star, nature) in [(Star::Perch, Nature::Percher), (Star::Tilt, Nature::Flyer), (Star::Hiss, Nature::Walker), (Star::Emblem, Nature::Swimmer), (Star::Spiral, Nature::Swimmer), (Star::Orbit, Nature::Flyer), (Star::Curl, Nature::Flyer), (Star::Hide, Nature::Ghost), (Star::Shroud, Nature::Flyer), (Star::Blaze, Nature::Runner), (Star::Charge, Nature::Rider), (Star::Cloak, Nature::Lander), (Star::Thread, Nature::Walker)] {
+        for (star, nature) in [(Star::Perch, Nature::Percher), (Star::Tilt, Nature::Flyer), (Star::Hiss, Nature::Walker), (Star::Emblem, Nature::Swimmer), (Star::Spiral, Nature::Swimmer), (Star::Orbit, Nature::Flyer), (Star::Curl, Nature::Flyer), (Star::Hide, Nature::Ghost), (Star::Shroud, Nature::Flyer), (Star::Blaze, Nature::Walker), (Star::Charge, Nature::Rider), (Star::Cloak, Nature::Lander), (Star::Thread, Nature::Walker)] {
             for speed in [4.3, 5.6] {
                 let mut b = Brain::new(Temper { nature, star, every: 14.0, height: 1.2, ..DOG }, 11);
                 go(&mut b, 3.0, speed, 30.0);

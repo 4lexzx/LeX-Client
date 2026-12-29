@@ -10,7 +10,6 @@ pub mod hook;
 pub mod input;
 pub mod net;
 pub mod overlay;
-pub mod sound;
 #[cfg(feature = "dev")]
 pub mod dev;
 #[cfg(feature = "dev")]
@@ -106,6 +105,9 @@ fn start() {
     }
     if let Some(at) = offsets.attack {
         game::attack::install(base, at);
+    }
+    if let Some(at) = offsets.sound {
+        game::sounds::install(base, at);
     }
     if let Some(h) = &offsets.hands {
         game::hands::install(base..base + image.size, h);

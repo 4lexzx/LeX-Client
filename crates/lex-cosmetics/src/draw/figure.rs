@@ -1,0 +1,153 @@
+//! Un modelo preparado para verlo moverse: lo que no cambia de una imagen a otra
+//! ya está hecho.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use super::{Four, Look, Pose, Quad, Stance, flip};
+use crate::model::{ACROSS, Face, Model, Moves, SKELETON, Sheet, V3};
+use crate::molang::Values;
+
+/// De quién cuelga un hueso.
+#[derive(Clone, Copy)]
+enum Parent {
+    Home,
+    /// Del cuerpo del jugador.
+    Body(usize),
+    /// De otro del mismo modelo.
+    Part(usize),
+}
+
+struct Part {
+    parent: Parent,
+    pivot: V3,
+    turn: V3,
+    /// Su sitio, si no se mueve por su cuenta.
+    still: Option<Pose>,
+    glow: bool,
+    sides: Range<usize>,
+}
+
+/// Una cara, respecto a su hueso.
+struct Side {
+    at: Four,
+    uv: [f32; 4],
+    look: Look,
+    /// Es de algo cerrado: 1, o -1 la de abajo, que tiene las esquinas al revés.
+    closed: i8,
+}
+
+pub struct Figure {
+    parts: Vec<Part>,
+    sides: Vec<Side>,
+    moves: Moves,
+}
+
+impl Figure {
+    pub fn new(model: &Model, sheet: &Sheet, moves: Moves) -> Figure {
+        // Muchas caras comparten dibujo.
+        let mut looks: HashMap<[usize; 4], Look> = HashMap::new();
+        let (mut parts, mut sides) = (Vec::with_capacity(model.bones.len()), Vec::new());
+        for (i, bone) in model.bones.iter().enumerate() {
+            let own = |name: &str| model.bones[..i].iter().position(|b| b.name == name).map(Parent::Part);
+            let body = |name: &str| SKELETON.iter().position(|b| b.0 == name).map(Parent::Body);
+            let from = sides.len();
+            for (c, cube) in bone.cubes.iter().enumerate() {
+                let turn = (cube.rotation != [0.0; 3]).then(|| Pose::around(flip(cube.pivot), Pose::turned(cube.rotation)));
+                let ([x0, y0, z0], [x1, y1, z1]): (V3, V3) = (cube.origin.map(|v| v - cube.inflate), std::array::from_fn(|k| cube.origin[k] + cube.size[k] + cube.inflate));
+                let first = sides.len();
+                for face in Face::ALL {
+                    let Some(&place) = sheet.places.get(&(i, c, face)) else { continue };
+                    // Arriba-izquierda, arriba-derecha, abajo-derecha y abajo-izquierda.
+                    let corners = match face {
+                        Face::North => [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+                        Face::South => [[x1, y1, z1], [x0, y1, z1], [x0, y0, z1], [x1, y0, z1]],
+                        Face::East => [[x1, y1, z0], [x1, y1, z1], [x1, y0, z1], [x1, y0, z0]],
+                        Face::West => [[x0, y1, z1], [x0, y1, z0], [x0, y0, z0], [x0, y0, z1]],
+                        Face::Up => [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
+                        Face::Down => [[x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0]],
+                    }
+                    .map(|p| turn.map_or(flip(p), |t| t.at(flip(p))));
+                    let [x, y, w, h] = place;
+                    sides.push(Side { at: Quad::sides(corners), uv: [x, y, x + w, y + h].map(|v| v as f32), look: *looks.entry(place).or_insert_with(|| look(sheet, place)), closed: if face == Face::Down { -1 } else { 1 } });
+                }
+                // Con sus seis caras y sin agujeros, por dentro no se ve nada.
+                let all = &mut sides[first..];
+                if all.len() != Face::ALL.len() || all.iter().any(|s: &Side| s.look != Look::Full) {
+                    all.iter_mut().for_each(|s| s.closed = 0);
+                }
+            }
+            parts.push(Part {
+                parent: own(&bone.parent).or_else(|| body(&bone.parent)).unwrap_or(Parent::Home),
+                pivot: flip(bone.pivot),
+                turn: bone.rotation,
+                still: moves.is_still(i).then(|| Pose::around(flip(bone.pivot), Pose::turned(bone.rotation))),
+                glow: bone.glow,
+                sides: from..sides.len(),
+            });
+        }
+        Figure { parts, sides, moves }
+    }
+
+    /// Sus caras en este momento, con el cuerpo en esa postura.
+    pub fn pose(&self, values: &Values, stance: Stance, texture: usize, out: &mut Vec<Quad>) {
+        let mut body = [Pose::HOME; SKELETON.len()];
+        for (i, (name, up, pivot)) in SKELETON.iter().enumerate() {
+            let parent = SKELETON[..i].iter().position(|b| b.0 == *up).map_or(Pose::HOME, |j| body[j]);
+            let [turn, shift] = stance(name);
+            body[i] = parent.then(Pose::moved(flip(shift))).then(Pose::around(flip(*pivot), Pose::turned(turn)));
+        }
+        let mut poses: Vec<Pose> = Vec::with_capacity(self.parts.len());
+        for (i, part) in self.parts.iter().enumerate() {
+            let parent = match part.parent {
+                Parent::Home => Pose::HOME,
+                Parent::Body(j) => body[j],
+                Parent::Part(j) => poses[j],
+            };
+            let (own, seen) = match part.still {
+                Some(own) => (own, true),
+                None => {
+                    let [turn, shift, scale] = self.moves.of(i, values);
+                    let turn = std::array::from_fn(|k| part.turn[k] + turn[k]);
+                    let own = Pose::moved([-shift[0] * ACROSS, shift[1], shift[2]]).then(Pose::around(part.pivot, Pose::turned(turn).then(Pose::scaled(scale))));
+                    (own, scale.iter().all(|s| s.abs() >= 0.001))
+                }
+            };
+            let pose = parent.then(own);
+            poses.push(pose);
+            if !seen {
+                continue;
+            }
+            let side = if pose.mirrored() { -1 } else { 1 };
+            out.extend(self.sides[part.sides.clone()].iter().map(|s| Quad {
+                at: pose.four(&s.at),
+                uv: s.uv,
+                texture,
+                glow: part.glow,
+                look: s.look,
+                closed: s.closed * side,
+            }));
+        }
+    }
+}
+
+/// Cómo es de opaco un trozo de la textura, en todos sus dibujos.
+fn look(sheet: &Sheet, [x, y, w, h]: [usize; 4]) -> Look {
+    let (mut some, mut holes) = (false, false);
+    for f in &sheet.frames {
+        for row in y..y + h {
+            for px in f.px.get(row * f.w + x..row * f.w + x + w).unwrap_or(&[]) {
+                match px[3] {
+                    255 => some = true,
+                    0 => holes = true,
+                    _ => return Look::Lit,
+                }
+            }
+        }
+    }
+    match (some, holes) {
+        (true, false) => Look::Full,
+        (true, true) => Look::Cut,
+        _ => Look::Empty,
+    }
+}

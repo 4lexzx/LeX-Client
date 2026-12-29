@@ -15,6 +15,7 @@ pub mod packs;
 pub mod parts;
 pub mod pet;
 pub mod players;
+pub mod sounds;
 pub mod swirls;
 pub mod tags;
 pub mod view;

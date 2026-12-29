@@ -48,7 +48,7 @@ fn tongue(m: &mut Model, at: V3, long: f32, ink: u32) {
 // --- la serpiente de neón ---
 
 const FANG: Ramp = Ramp([0x9C958A, 0xC4BEB2, 0xE0DBD0, 0xF2EEE6, 0xFCFAF5, 0xFFFFFF]);
-const NEON: Beast = Beast { core: [0.0, 1.6], waist: [0.0, 1.6], tail: [0.0, 1.6], link: 3.4, belly: 1.5, wag: 0.7, size: 1.06, coil: 1.0, ..PLAIN };
+const NEON: Beast = Beast { core: [0.0, 1.6], waist: [0.0, 1.6], tail: [0.0, 1.6], link: 3.4, belly: 1.5, wag: 0.7, size: 0.72, coil: 1.0, ..PLAIN };
 const NIGHT: Ramp = Ramp([0x04050D, 0x080B1B, 0x0E132C, 0x151C42, 0x212C63, 0x4254A4]);
 const DUSK: Ramp = Ramp([0x0B1028, 0x131A3E, 0x1D2759, 0x2A3779, 0x3F51A6, 0x7488DC]);
 const PINK: Ramp = Ramp([0x7A1160, 0xB01C90, 0xE838D2, 0xFF5BEA, 0xFF9CF4, 0xFFE0FF]);
@@ -213,7 +213,7 @@ fn neon_snake() -> Model {
 
 // --- la cobra real ---
 
-const PHARAOH: Beast = Beast { core: [0.0, 1.9], waist: [0.0, 1.9], tail: [0.0, 1.9], link: 3.4, belly: 1.9, wag: 1.1, size: 0.98, ..PLAIN };
+const PHARAOH: Beast = Beast { core: [0.0, 1.9], waist: [0.0, 1.9], tail: [0.0, 1.9], link: 3.4, belly: 1.9, wag: 1.1, size: 0.68, ..PLAIN };
 const JET: Ramp = Ramp([0x060608, 0x0C0C10, 0x15151B, 0x212129, 0x3A3A46, 0x7C7C90]);
 const OLD_GOLD: Ramp = Ramp([0x4A2C08, 0x7A4B0E, 0xB07418, 0xDFA52E, 0xF8D565, 0xFFF5C4]);
 const EMERALD: [u32; 2] = [0x9CFFB4, 0x1BE05C];
@@ -340,7 +340,7 @@ fn king_cobra() -> Model {
 // --- la lista ---
 
 const COBRAS: &[(Act, f32)] = &[(Act::Strike, 2.0), (Act::Roar, 1.3), (Act::Sniff, 1.0), (Act::Flutter, 1.5), (Act::Shake, 1.0), (Act::Stretch, 0.6), (Act::Stroll, 1.4), (Act::Chase, 0.7), (Act::Sit, 1.2), (Act::Sleep, 0.9)];
-const CREEP: Temper = temper(Nature::Walker, COBRAS, 1.35, 0.0, 0.95);
+const CREEP: Temper = temper(Nature::Walker, COBRAS, 1.12, 0.0, 0.65);
 
 pub static ALL: [Pet; 2] = [
     moving(pet("pet-neonsnake", "Serpiente Neón", shines(CREEP, Star::Hiss, 12.0), Rig::Cobra(NEON), neon_snake), 8, 9.0),

@@ -1,6 +1,8 @@
-//! Las partículas de tus pociones, que con tus ojos te tapan la vista.
+//! Tus propias partículas, que con tus ojos te tapan la vista y parecen golpes: las de
+//! tu estela y las de tus pociones. Los mods de Java que las quitan las dejan en F5.
 //!
-//! El juego las saca de un dato que manda el servidor de cada jugador: los efectos
+//! La estela la suelta el pack de LeX, que pregunta en cada fotograma cuál llevas: con
+//! tus ojos se le dice que ninguna. Las de las pociones el juego las saca de un dato que manda el servidor de cada jugador: los efectos
 //! que se le ven. En primera persona el tuyo se deja vacío, y en F5 o al apagar el
 //! módulo vuelve a su sitio. Solo cambia lo que dibuja tu juego: las de los demás
 //! se siguen viendo, y ellos ven las tuyas.
@@ -16,24 +18,38 @@ const SEEN: usize = 131;
 const LONG: u8 = 7;
 
 static ON: AtomicBool = AtomicBool::new(false);
+static TRAIL: AtomicBool = AtomicBool::new(false);
 /// Cuándo se te dibujó por última vez con tus ojos, en milésimas.
-static FIRST: AtomicU32 = AtomicU32::new(0);
+static FIRST: AtomicU32 = AtomicU32::new(u32::MAX / 2);
 /// Dónde está el dato y lo que decía.
 static KEPT: Mutex<(usize, u64)> = Mutex::new((0, 0));
 
-pub fn configure(on: bool) {
-    ON.store(on, Ordering::Relaxed);
+/// Qué se quita con tus ojos: tu estela y lo de tus pociones.
+pub fn configure(trail: bool, potions: bool) {
+    TRAIL.store(trail, Ordering::Relaxed);
+    ON.store(potions, Ordering::Relaxed);
+}
+
+/// Estás viendo con tus ojos, a esta milésima.
+fn inside(now: u32) -> bool {
+    now.wrapping_sub(FIRST.load(Ordering::Relaxed)) < 100
+}
+fn moment() -> u32 {
+    (crate::now() * 1000.0) as u32
+}
+/// Ahora mismo tu estela no se tiene que ver.
+pub fn no_trail() -> bool {
+    TRAIL.load(Ordering::Relaxed) && inside(moment())
 }
 
 /// Con `actor` = tu jugador, y desde el hilo del juego que lo prepara. Con tus
 /// ojos a veces te dibuja también desde fuera, para tu sombra.
 pub fn see(actor: usize, first: bool) {
-    let now = (crate::now() * 1000.0) as u32;
+    let now = moment();
     if first {
         FIRST.store(now, Ordering::Relaxed);
     }
-    let first = first || now.wrapping_sub(FIRST.load(Ordering::Relaxed)) < 100;
-    let hide = ON.load(Ordering::Relaxed) && first;
+    let hide = ON.load(Ordering::Relaxed) && inside(now);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if !hide && kept.1 == 0 {
         return;
@@ -74,6 +90,20 @@ mod tests {
 
     /// Velocidad y absorción, como las manda el juego.
     const BOTH: u64 = (1 << 1) << 7 | 22 << 1;
+
+    /// Con tus ojos no hay estela, tampoco en las pasadas en que el juego te dibuja desde
+    /// fuera para tu sombra; en F5 vuelve enseguida.
+    #[test]
+    fn your_trail_is_only_seen_from_outside() {
+        assert!(!no_trail());
+        configure(true, false);
+        see(0, true);
+        see(0, false);
+        assert!(no_trail());
+        assert!(inside(moment()) && !inside(moment() + 120));
+        configure(false, false);
+        assert!(!no_trail());
+    }
 
     #[test]
     fn they_go_and_come_back() {

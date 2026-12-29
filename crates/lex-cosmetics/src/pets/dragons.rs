@@ -81,7 +81,7 @@ fn mane(c: &mut Bone, at: V3, each: i32, spread: f32, r: [f32; 2], back: f32, wi
 
 // --- el dragón negro ---
 
-const SHADOW: Snake = Snake { piece: 1.75, axis: 6.0, size: 0.84, whisker: [1.5, 6.3, 6.9, 2.3], wave: [0.45, 3.3] };
+const SHADOW: Snake = Snake { piece: 1.75, axis: 6.0, size: 0.54, whisker: [1.5, 6.3, 6.9, 2.3], wave: [0.45, 3.3] };
 const GIRTH: [f32; PIECES] = [4.2, 4.7, 4.9, 5.0, 4.9, 4.8, 4.6, 4.3, 4.0, 3.6, 3.1, 2.6, 2.1, 1.7];
 const SPINES: [f32; PIECES] = [0.0, 0.0, 2.8, 2.9, 2.8, 2.6, 2.4, 2.2, 2.0, 1.8, 1.6, 1.3, 1.1, 0.0];
 const INK: Ramp = Ramp([0x09090D, 0x111116, 0x1A1A21, 0x26262F, 0x383844, 0x5C5C6C]);
@@ -206,7 +206,7 @@ fn emblem(m: &mut Model) {
 
 // --- el dragón de hielo ---
 
-const FROST: Snake = Snake { piece: 2.15, axis: 6.0, size: 0.88, whisker: [1.35, 6.3, 9.6, 3.3], wave: [0.85, 2.1] };
+const FROST: Snake = Snake { piece: 2.15, axis: 6.0, size: 0.52, whisker: [1.35, 6.3, 9.6, 3.3], wave: [0.85, 2.1] };
 const SLIM: [f32; PIECES] = [3.1, 3.5, 3.8, 3.9, 3.9, 3.8, 3.7, 3.5, 3.3, 3.0, 2.7, 2.3, 1.9, 1.5];
 const CREST: [f32; PIECES] = [2.6, 3.4, 3.9, 4.1, 4.1, 3.9, 3.7, 3.4, 3.1, 2.8, 2.4, 2.0, 1.6, 0.0];
 const DEEP: Ramp = Ramp([0x15234C, 0x1E3570, 0x2C55A6, 0x3C73CB, 0x5B9AEA, 0xA3D0FC]);
@@ -309,6 +309,6 @@ const COIL: &[(Act, f32)] = &[(Act::Roar, 1.0), (Act::Fire, 1.2), (Act::Circle, 
 const SWIM: &[(Act, f32)] = &[(Act::Roar, 0.9), (Act::Fire, 1.5), (Act::Circle, 1.6)];
 
 pub static ALL: [Pet; 2] = [
-    pet("pet-blackdragon", "Dragón Negro", shines(temper(Nature::Flyer, COIL, 1.3, 1.5, 0.2), Star::Emblem, 26.0), Rig::Serpent(SHADOW), black_dragon),
-    pet("pet-icedragon", "Dragón de Hielo", shines(temper(Nature::Swimmer, SWIM, 1.3, 1.5, 0.0), Star::Spiral, 22.0), Rig::Serpent(FROST), ice_dragon),
+    pet("pet-blackdragon", "Dragón Negro", shines(temper(Nature::Flyer, COIL, 1.12, 1.5, 0.13), Star::Emblem, 26.0), Rig::Serpent(SHADOW), black_dragon),
+    pet("pet-icedragon", "Dragón de Hielo", shines(temper(Nature::Swimmer, SWIM, 1.1, 1.45, 0.0), Star::Spiral, 22.0), Rig::Serpent(FROST), ice_dragon),
 ];

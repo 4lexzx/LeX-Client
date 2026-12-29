@@ -5,7 +5,7 @@
 use super::brain::{Act, Nature, Star, Temper};
 use super::kit::*;
 use super::rig::*;
-use super::{Pet, pet, shines, temper};
+use super::{Pet, beats, pet, shines, temper};
 use crate::model::{Face, Model, Paint, V3};
 use crate::paint::{CLEAR, GOLD, Ramp, brush, chance, cloud, lit, rgb};
 
@@ -26,7 +26,7 @@ pub(super) const VAMPIRE: Beast = Beast {
     link: 1.45,
     rise: [10.0, 6.0, 22.0],
     wag: 1.2,
-    size: 1.04,
+    size: 0.82,
     ..PLAIN
 };
 const FUR: Ramp = Ramp([0x0B0A10, 0x14121B, 0x1F1C29, 0x2D293A, 0x464058, 0x8A83A2]);
@@ -195,6 +195,6 @@ fn bats(m: &mut Model) {
 }
 
 const LORD: &[(Act, f32)] = &[(Act::Sit, 1.4), (Act::Preen, 1.6), (Act::Roar, 1.1), (Act::Shake, 0.7), (Act::Flutter, 0.9), (Act::Sleep, 0.5)];
-const VAIN: Temper = shines(temper(Nature::Lander, LORD, 1.25, 1.0, 0.65), Star::Cloak, 17.0);
+const VAIN: Temper = shines(beats(temper(Nature::Lander, LORD, 1.1, 1.1, 0.51), 1.25), Star::Cloak, 17.0);
 
 pub static ALL: [Pet; 1] = [pet("pet-vampirecat", "Gato Vampiro", VAIN, Rig::Caped(VAMPIRE), vampire_cat)];

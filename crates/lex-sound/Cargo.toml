@@ -1,0 +1,6 @@
+[package]
+name = "lex-sound"
+description = "Sonidos de combate, calculados aquí y sacados al instante"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

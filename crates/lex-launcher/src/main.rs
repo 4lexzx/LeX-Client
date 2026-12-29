@@ -37,6 +37,19 @@ fn order(args: &[String]) -> Option<Result<String, String>> {
             let dll = std::path::absolute(Path::new(dll)).unwrap_or_default();
             Some(inject::wait_and_load(&dll, Duration::from_secs(120)).map(|pid| format!("cargado en el proceso {pid}")).map_err(|e| format!("no se pudo cargar: {e:?}")))
         }
+        // Lo mismo que elegir una en «Skins»: un archivo nuevo o el nombre de una guardada.
+        #[cfg(debug_assertions)]
+        [o, which] if o == "--piel" => {
+            let mut locker = skins::Locker::new(lex_pack::Game::find());
+            locker.look(false);
+            let saved = locker.view.all.iter().position(|s| s.name == *which);
+            let i = saved.map_or_else(|| locker.add(Path::new(which)), Ok);
+            Some(i.and_then(|i| {
+                locker.put_on(i, false)?;
+                locker.look(false);
+                Ok(format!("puesta «{}»; la que lleva el juego ahora: {:?}", locker.view.all[i].name, locker.view.on.map(|i| locker.view.all[i].name.clone())))
+            }))
+        }
         _ => None,
     }
 }

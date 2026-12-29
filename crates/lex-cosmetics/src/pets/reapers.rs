@@ -117,7 +117,7 @@ fn piped(r: Ramp, seed: u32, axis: usize, light: f32) -> Paint {
 
 // --- la Muerte ---
 
-const DEATH: Beast = Beast { core: [0.0, 13.0], neck: [[0.8, 19.0], [1.4, 19.5], [2.0, 19.9], [2.6, 20.3]], jaw: [4.4, 20.6], tail: [0.0, 12.0], link: 2.8, deep: 35.0, size: 0.8, ..PLAIN };
+const DEATH: Beast = Beast { core: [0.0, 13.0], neck: [[0.8, 19.0], [1.4, 19.5], [2.0, 19.9], [2.6, 20.3]], jaw: [4.4, 20.6], tail: [0.0, 12.0], link: 2.8, deep: 35.0, size: 0.6, ..PLAIN };
 const SHROUD: Ramp = Ramp([0x06080F, 0x0A0E1A, 0x101728, 0x18223A, 0x2C3D62, 0x6B8AC4]);
 
 fn death() -> Model {
@@ -310,7 +310,7 @@ fn soul(m: &mut Model, n: usize, at: V3, yaw: f32) {
 
 // --- el demonio calavera ---
 
-const SKULL: Beast = Beast { core: [0.0, 10.4], neck: [[0.0, 14.3], [0.0, 14.6], [0.1, 14.9], [0.1, 15.2]], jaw: [2.1, 16.7], hind: [0.2, 8.4], wide: [1.5, 1.45], back: [3.5, 3.3], ankle: 0.9, tail: [-1.7, 14.0], link: 3.3, deep: 37.0, size: 0.8, ..PLAIN };
+const SKULL: Beast = Beast { core: [0.0, 10.4], neck: [[0.0, 14.3], [0.0, 14.6], [0.1, 14.9], [0.1, 15.2]], jaw: [2.1, 16.7], hind: [0.2, 8.4], wide: [1.5, 1.45], back: [3.5, 3.3], ankle: 0.9, tail: [-1.7, 14.0], link: 3.3, deep: 37.0, size: 0.58, ..PLAIN };
 const ASH: Ramp = Ramp([0x2C2B30, 0x46454B, 0x66656C, 0x88878F, 0xAEADB5, 0xE2E1E8]);
 const VIOLET: Ramp = Ramp([0x2A0A52, 0x4F1A94, 0x7F35D6, 0xAE6BFF, 0xDAB6FF, 0xFFFFFF]);
 
@@ -449,7 +449,7 @@ fn skull_demon() -> Model {
 
 // --- el ángel de la muerte ---
 
-const ANGEL: Beast = Beast { core: [0.0, 13.0], neck: [[0.0, 16.4], [0.1, 16.8], [0.2, 17.2], [0.2, 17.6]], jaw: [1.8, 19.8], tail: [0.0, 10.8], link: 2.6, deep: 34.0, size: 0.76, ..PLAIN };
+const ANGEL: Beast = Beast { core: [0.0, 13.0], neck: [[0.0, 16.4], [0.1, 16.8], [0.2, 17.2], [0.2, 17.6]], jaw: [1.8, 19.8], tail: [0.0, 10.8], link: 2.6, deep: 34.0, size: 0.54, ..PLAIN };
 const SHADE: Ramp = Ramp([0x060808, 0x0C100F, 0x131917, 0x1B2320, 0x2E3A36, 0x4C5C56]);
 const PALE: Ramp = Ramp([0x2A3633, 0x43544F, 0x63786F, 0x8CA299, 0xB9CDC5, 0xE8F3EE]);
 
@@ -618,7 +618,7 @@ fn death_angel() -> Model {
 
 // --- el demonio de la túnica ---
 
-const FIEND: Beast = Beast { core: [0.0, 9.4], neck: [[0.0, 14.6], [0.2, 15.0], [0.4, 15.4], [0.5, 15.8]], jaw: [3.0, 16.6], tail: [0.0, 8.8], link: 2.3, deep: 34.0, size: 0.92, ..PLAIN };
+const FIEND: Beast = Beast { core: [0.0, 9.4], neck: [[0.0, 14.6], [0.2, 15.0], [0.4, 15.4], [0.5, 15.8]], jaw: [3.0, 16.6], tail: [0.0, 8.8], link: 2.3, deep: 34.0, size: 0.58, ..PLAIN };
 const CURSED: Ramp = Ramp([0x0A0608, 0x140C10, 0x20131A, 0x311E28, 0x4E3340, 0xA57F92]);
 const SULFUR: Ramp = Ramp([0x5A3A02, 0x9C6A06, 0xDCA012, 0xFFD23A, 0xFFEE9A, 0xFFFFFF]);
 
@@ -757,8 +757,8 @@ const PUPPET: &[(Act, f32)] = &[(Act::Strike, 1.5), (Act::Roar, 1.3), (Act::Circ
 const SOLEMN: &[(Act, f32)] = &[(Act::Flutter, 1.8), (Act::Circle, 1.4), (Act::Roar, 0.8), (Act::Stroll, 1.2)];
 
 pub static ALL: [Pet; 4] = [
-    pet("pet-reaper", "La Muerte", shines(temper(Nature::Ghost, GHOSTLY, 1.45, 0.0, 1.15), Star::Hide, 15.0), Rig::Reaper(DEATH), death),
-    pet("pet-deathangel", "Ángel de la Muerte", shines(beats(temper(Nature::Flyer, SOLEMN, 1.8, 1.0, 0.75), 0.42), Star::Shroud, 24.0), Rig::Reaper(ANGEL), death_angel),
-    pet("pet-skulldemon", "Demonio Calavera", shines(temper(Nature::Flyer, PUPPET, 1.42, 0.5, 0.95), Star::Tilt, 10.0), Rig::Reaper(SKULL), skull_demon),
-    pet("pet-demon", "Demonio de la Túnica", shines(temper(Nature::Ghost, HAUNT, 1.75, 0.0, 1.1), Star::Ritual, 23.0), Rig::Reaper(FIEND), robe_demon),
+    pet("pet-reaper", "La Muerte", shines(temper(Nature::Ghost, GHOSTLY, 1.2, 0.0, 0.86), Star::Hide, 15.0), Rig::Reaper(DEATH), death),
+    pet("pet-deathangel", "Ángel de la Muerte", shines(beats(temper(Nature::Flyer, SOLEMN, 1.4, 1.1, 0.53), 0.42), Star::Shroud, 24.0), Rig::Reaper(ANGEL), death_angel),
+    pet("pet-skulldemon", "Demonio Calavera", shines(temper(Nature::Flyer, PUPPET, 1.15, 0.75, 0.69), Star::Tilt, 10.0), Rig::Reaper(SKULL), skull_demon),
+    pet("pet-demon", "Demonio de la Túnica", shines(temper(Nature::Ghost, HAUNT, 1.3, 0.0, 0.7), Star::Ritual, 23.0), Rig::Reaper(FIEND), robe_demon),
 ];

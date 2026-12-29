@@ -1,14 +1,13 @@
-//! Los rex alados, en dos colores, y la viuda negra.
+//! Los rex, en dos colores, y la viuda negra.
 
 use super::brain::{Act, Nature, Star, Temper};
 use super::kit::*;
 use super::rig::*;
-use super::{Pet, pet, shines, temper};
+use super::{Pet, beats, pet, shines, temper};
 use crate::model::{Face, Model, Paint};
 use crate::paint::{CLEAR, FIRE, Ramp, TOXIC, brush, chance, cloud, lit, rgb};
-use crate::wings::{Hide, Skin};
 
-// --- el rex alado ---
+// --- el rex ---
 
 const REX: Beast = Beast {
     core: [0.0, 9.6],
@@ -30,7 +29,7 @@ const REX: Beast = Beast {
     link: 2.6,
     rise: [4.0, 2.0, 7.0],
     wag: 1.0,
-    size: 0.98,
+    size: 0.6,
     ..PLAIN
 };
 
@@ -41,21 +40,18 @@ struct Look {
     belly: Ramp,
     /// Lo que le arde por dentro.
     hot: Ramp,
-    wing: Ramp,
     eye: [u32; 2],
 }
 const EMBER_REX: Look = Look {
     skin: Ramp([0x0B0809, 0x151012, 0x211A1C, 0x31282A, 0x4E4144, 0x9D8A8C]),
     belly: Ramp([0x2A0A06, 0x4A130A, 0x74200E, 0xA53714, 0xD65F22, 0xFFB169]),
     hot: FIRE,
-    wing: Ramp([0x1E0605, 0x3F0C08, 0x74180C, 0xB03311, 0xE8671D, 0xFFC060]),
     eye: [0xFFF3B8, 0xFFA51E],
 };
 const VENOM_REX: Look = Look {
     skin: Ramp([0x070B0A, 0x0E1513, 0x17211E, 0x23312C, 0x3A4E46, 0x86A597]),
     belly: Ramp([0x14240A, 0x233E10, 0x386019, 0x558A26, 0x80BC3C, 0xCBF28A]),
     hot: TOXIC,
-    wing: Ramp([0x08140A, 0x10290F, 0x1C4A18, 0x327A22, 0x5CB834, 0xB9F56A]),
     eye: [0xF6FFC0, 0xA6F02A],
 };
 
@@ -144,11 +140,6 @@ fn rex(l: Look) -> Model {
         teeth(c, [1.85 * k, 12.9, -11.6], [1.85 * k, 12.9, -16.4], 5, 1.2, 0.54, 1.0, &tooth);
     }
     breath(&mut m, "", [0.0, 13.6, -17.0], l.hot);
-
-    let look = Hide { bone: l.skin, skin: l.wing, claw: Ramp([0x6A6152, 0x968C78, 0xBDB39D, 0xDBD3C0, 0xF1ECDF, 0xFFFFFF]), look: Skin::Torn(0.7), thick: 1.15 };
-    for k in [1.0, -1.0] {
-        folding(&mut m, k, "petCuerpo", [2.1 * k, 12.8, -2.2], look, &hide(95), &claw, 1.2);
-    }
     m
 }
 
@@ -224,7 +215,7 @@ const WIDOW: Beast = Beast {
     link: 1.5,
     rise: [-20.0, -16.0, -6.0],
     wag: 1.4,
-    size: 0.98,
+    size: 0.7,
     ..PLAIN
 };
 const GLOSS: Ramp = Ramp([0x050506, 0x0B0B0D, 0x141417, 0x212126, 0x3F3F49, 0xA2A2B2]);
@@ -341,9 +332,9 @@ fn widow() -> Model {
 
 // --- la lista ---
 
-const TYRANT: &[(Act, f32)] = &[(Act::Roar, 1.7), (Act::Fire, 1.4), (Act::Stomp, 1.5), (Act::Sniff, 1.0), (Act::Pounce, 1.1), (Act::Scratch, 0.8), (Act::Stretch, 0.8), (Act::Shake, 0.7), (Act::Flutter, 0.8), (Act::Stroll, 1.4), (Act::Sit, 0.8), (Act::Chase, 0.7), (Act::Sleep, 0.7)];
+const TYRANT: &[(Act, f32)] = &[(Act::Roar, 1.7), (Act::Fire, 1.4), (Act::Stomp, 1.5), (Act::Sniff, 1.0), (Act::Pounce, 1.1), (Act::Scratch, 0.8), (Act::Stretch, 0.8), (Act::Shake, 0.7), (Act::Stroll, 1.4), (Act::Sit, 0.8), (Act::Chase, 0.7), (Act::Sleep, 0.7)];
 const HUNT: &[(Act, f32)] = &[(Act::Roar, 1.6), (Act::Flutter, 1.2), (Act::Sniff, 1.1), (Act::Pounce, 1.3), (Act::Shake, 0.7), (Act::Stroll, 1.6), (Act::Circle, 1.0), (Act::Sit, 0.9), (Act::Sleep, 0.5)];
-const RUNNERS: Temper = temper(Nature::Runner, TYRANT, 1.65, 1.3, 1.0);
+const RUNNERS: Temper = beats(temper(Nature::Walker, TYRANT, 1.25, 0.0, 0.62), 1.3);
 
 fn rex_of_fire() -> Model {
     let mut m = rex(EMBER_REX);
@@ -357,7 +348,7 @@ fn rex_of_venom() -> Model {
 }
 
 pub static ALL: [Pet; 3] = [
-    pet("pet-rexfire", "Rex Alado de Fuego", shines(RUNNERS, Star::Blaze, 15.0), Rig::Rex(REX), rex_of_fire),
-    pet("pet-rexvenom", "Rex Alado Tóxico", shines(RUNNERS, Star::Venom, 12.0), Rig::Rex(REX), rex_of_venom),
-    pet("pet-blackwidow", "Viuda Negra", shines(temper(Nature::Walker, HUNT, 1.55, 0.0, 0.4), Star::Thread, 25.0), Rig::Crawler(WIDOW), widow),
+    pet("pet-rexfire", "T-Rex de Fuego", shines(RUNNERS, Star::Blaze, 15.0), Rig::Rex(REX), rex_of_fire),
+    pet("pet-rexvenom", "T-Rex Tóxico", shines(RUNNERS, Star::Venom, 12.0), Rig::Rex(REX), rex_of_venom),
+    pet("pet-blackwidow", "Viuda Negra", shines(temper(Nature::Walker, HUNT, 1.25, 0.0, 0.29), Star::Thread, 25.0), Rig::Crawler(WIDOW), widow),
 ];

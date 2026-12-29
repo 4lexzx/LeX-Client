@@ -11,6 +11,7 @@ publish = false
 lex-core = { path = "crates/lex-core" }
 lex-ui = { path = "crates/lex-ui" }
 lex-pack = { path = "crates/lex-pack" }
+lex-sound = { path = "crates/lex-sound" }
 lex-cosmetics = { path = "crates/lex-cosmetics" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

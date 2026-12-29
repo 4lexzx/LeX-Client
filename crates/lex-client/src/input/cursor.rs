@@ -42,7 +42,8 @@ pub static BACKGROUND: AtomicBool = AtomicBool::new(false);
 pub static BACKGROUND_AT: Mutex<POINT> = Mutex::new(POINT { x: 0, y: 0 });
 
 pub fn background() -> bool {
-    BACKGROUND.load(Ordering::Relaxed) && !in_front()
+    // Si se ha cargado otro LeX más nuevo, manda el suyo.
+    BACKGROUND.load(Ordering::Relaxed) && crate::active() && !in_front()
 }
 
 /// La ventana del juego está delante de verdad, diga lo que diga el modo de pruebas.

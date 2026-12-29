@@ -10,7 +10,6 @@ mod tweaks;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::time::SystemTime;
 
 use egui::{ColorImage, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
 use lex_cosmetics::catalog::Slot;
@@ -30,12 +29,12 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::info;
 use crate::game::world::{self, Event};
-use crate::game::{effects, hands, held, items, molang, offsets, options, packs, players, swirls, view, wardrobe};
+use crate::game::{effects, hands, held, items, molang, offsets, options, packs, players, sounds, swirls, view, wardrobe};
 use crate::input::{ESCAPE, Input, LBUTTON, RBUTTON, RETURN, gameinput, window};
 #[cfg(feature = "dev")]
 use crate::warning;
-use crate::{careful, gfx, net, sound};
-use frames::Frames;
+use crate::{careful, gfx, net};
+use frames::{Frames, Hitch, Hitches};
 use icons::Icons;
 use paint::Paint;
 use store::Store;
@@ -122,10 +121,11 @@ pub struct App {
     modifier: u8,
     watch: Vec<u8>,
     game_keys: GameKeys,
-    /// La carpeta de tu cuenta y cuándo cambiaron por última vez sus opciones.
-    account: Option<(PathBuf, Option<SystemTime>)>,
     data: HudData,
     frames: Frames,
+    pub hitches: Hitches,
+    /// Lo último que ha pasado en la partida, y cuándo.
+    lately: (&'static str, f64),
     tweaks: Tweaks,
     toasts: VecDeque<Toast>,
     checks: Vec<Check>,
@@ -137,7 +137,7 @@ pub struct App {
     guiscale: i32,
     stopwatch: (f32, bool),
     clock: PlayTime,
-    faces: HashMap<String, (players::Face, TextureHandle)>,
+    faces: Faces,
     hit_at: f64,
     alert: Option<(String, f64)>,
     worn: [bool; 4],
@@ -286,9 +286,10 @@ impl App {
             modifier: 0,
             watch: Vec::new(),
             game_keys: GameKeys::default(),
-            account: None,
             data: HudData::default(),
             frames: Frames::default(),
+            hitches: Hitches::default(),
+            lately: ("nada", -99.0),
             tweaks: Tweaks::new(dir.clone()),
             toasts: VecDeque::new(),
             checks: Vec::new(),
@@ -300,7 +301,7 @@ impl App {
             guiscale: 0,
             stopwatch: (0.0, false),
             clock: PlayTime::load(dir.join("tiempo.json"), day),
-            faces: HashMap::new(),
+            faces: Faces::default(),
             hit_at: -9.0,
             alert: None,
             worn: [false; 4],
@@ -327,8 +328,8 @@ impl App {
         let mut kit = Kit::new(context);
         kit.clipboard = || Some(crate::input::clipboard()).filter(|t| !t.is_empty());
         kit.game_keys = self.game_keys.clone();
-        self.faces.clear();
-        self.icons.send(context, &mut kit);
+        self.faces = Faces::default();
+        self.icons.again();
         self.kit = Some(kit);
     }
 
@@ -367,7 +368,11 @@ impl App {
         world::set_value(value::SWITCH, Some([bit(cape.enabled), bit(name.enabled), hearts.choice("Estilo") as f32, bit(own)]));
         let m = c.module("Física de objetos");
         items::configure(m.enabled, m.float("Giro al caer"), m.float("Tamaño"), m.float("Altura"));
-        swirls::configure(c.module("Sin partículas de poción").enabled);
+        let m = c.module("Primera persona limpia");
+        swirls::configure(m.enabled && m.on("Tu estela"), m.enabled && m.on("Tus pociones"));
+        let m = c.module("Sonidos de combate");
+        let own = Some(m.choice("Al golpear")).filter(|i| m.enabled && *i > 0).and_then(|i| lex_core::catalog::HIT_SOUNDS.get(i));
+        sounds::configure(own.map(|name| (*name, m.float("Volumen"))), m.on("Solo el tuyo"));
         let m = c.module("Objeto en la mano");
         for (which, side, skip) in [(value::HAND_RIGHT, 1.0, 2), (value::HAND_LEFT, -1.0, 1)] {
             let at = |name: &str, by: f32| m.float(name) * by + value::HAND_ZERO;
@@ -443,6 +448,7 @@ impl App {
             return;
         }
         (self.leaving, self.view, self.turned) = (self.view, to, now);
+        self.lately = ("abrir o cerrar el menú", now);
         self.modifier = 0;
         _ = window::take_key();
         if to == View::Closed {
@@ -471,10 +477,24 @@ impl App {
         let dt = (now - self.last) as f32;
         self.last = now;
         self.size = size;
-        self.frames.add(now, dt);
+        let lex = crate::overlay::LAST.load(Ordering::Relaxed) as f32 / 1e6;
+        let after = (self.lately.0, (now - self.lately.1) as f32);
+        #[cfg(feature = "dev")]
+        crate::dev::paced(now, dt, lex, after);
+        if self.frames.add(now, dt) && input.focused {
+            self.hitches.add(Hitch { at: now, took: dt, lex, after });
+        }
         if let Some(fresh) = self.store.take().filter(|_| self.dirty.is_none() && !self.menu_open()) {
             self.config = fresh;
             self.applied();
+        }
+        // Lo que tienes puesto en el juego, y otra vez cuando lo cambies en sus ajustes.
+        if let Some(chosen) = self.store.chosen() {
+            self.guiscale = chosen.guiscale.unwrap_or(self.guiscale);
+            if chosen.keys != self.game_keys {
+                self.game_keys = chosen.keys;
+                self.applied();
+            }
         }
         #[cfg(feature = "dev")]
         if let Some(open) = crate::dev::MENU.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -632,17 +652,15 @@ impl App {
             std::mem::take(&mut w.events)
         });
         if !events.is_empty() {
-            let m = self.config.module("Sonidos de combate");
-            let play = |setting: &str| {
-                if m.enabled {
-                    sound::play(lex_core::catalog::HIT_SOUNDS.get(m.choice(setting)).unwrap_or(&""), m.float("Volumen"));
+            for (event, name) in [(Event::Strike, "un golpe"), (Event::Kill, "una baja"), (Event::Died, "tu muerte")] {
+                if events.contains(&event) {
+                    self.lately = (name, now);
                 }
-            };
-            // Con una baja suena solo la suya: el golpe la taparía.
-            if events.contains(&Event::Kill) {
-                play("Al conseguir una baja");
-            } else if events.contains(&Event::Hit) {
-                play("Al golpear");
+            }
+            // El de los golpes ya ha sonado: sale en el mismo momento de atacar.
+            let m = self.config.module("Sonidos de combate");
+            if m.enabled && events.contains(&Event::Kill) {
+                sounds::play(lex_core::catalog::HIT_SOUNDS.get(m.choice("Al conseguir una baja")).unwrap_or(&""), m.float("Volumen"));
             }
             if events.contains(&Event::Strike) || events.contains(&Event::Kill) {
                 self.hit_at = now;
@@ -660,6 +678,9 @@ impl App {
 
     fn each_second(&mut self, input: &Input, now: f64) {
         self.next_second = now + 1.0;
+        if let Some(text) = self.hitches.report(now) {
+            info!("{text}");
+        }
         let (day, clock, _) = local_time();
         self.data.clock = clock;
         self.data.memory_mb = memory_mb();
@@ -687,23 +708,7 @@ impl App {
                 self.store.save(crate::dir().join("bajas.json"), &serde_json::json!({ "record": best }));
             }
         }
-        // Lo que tienes puesto en el juego, y otra vez cuando lo cambies en sus ajustes.
-        if self.account.is_none() {
-            self.account = icons::content().map(lex_pack::Game::at).and_then(|g| g.current()).map(|home| (home, None));
-        }
-        if let Some((home, seen)) = &mut self.account
-            && let Ok(at) = std::fs::metadata(home.join("minecraftpe").join("options.txt")).and_then(|m| m.modified())
-            && *seen != Some(at)
-        {
-            *seen = Some(at);
-            let options = lex_pack::Game::options(home);
-            self.guiscale = options.get("gfx_guiscale_offset").and_then(|v| v.parse().ok()).unwrap_or(self.guiscale);
-            let keys = GameKeys::read(&options);
-            if keys != self.game_keys {
-                self.game_keys = keys;
-                self.applied();
-            }
-        }
+        sounds::mute(options::get("audio_main") == Some(0.0));
         self.guiscale = options::get("gfx_guiscale_offset").map_or(self.guiscale, |v| v as i32);
         self.checks = checks(now);
     }
@@ -778,7 +783,7 @@ impl App {
         });
         d.rival = rival.map(|(other, mut r)| {
             let name = if r.name.is_empty() { players::called(other) } else { Some(std::mem::take(&mut r.name)) };
-            r.head = name.as_ref().map(|n| face_of(&mut self.faces, ui.ctx(), n, players::list().into_iter().find(|o| o.name == *n).and_then(|o| o.face)));
+            r.head = name.as_ref().map(|n| self.faces.of(ui.ctx(), n, players::list().into_iter().find(|o| o.name == *n).and_then(|o| o.face)));
             r.name = name.unwrap_or_else(|| "Rival".into());
             r
         });
@@ -786,6 +791,7 @@ impl App {
 
     /// Monta la imagen de este fotograma.
     pub fn show(&mut self, ui: &mut Ui, input: &Input, now: f64) {
+        self.faces.left = Faces::EACH;
         self.collect(ui, input, now);
         let Some(mut kit) = self.kit.take() else { return };
         self.icons.tick(packs::version(), ui.ctx(), &mut kit);
@@ -961,7 +967,7 @@ impl App {
             }
             let people: Vec<Person> = people
                 .into_iter()
-                .map(|o| Person { head: list.on("Caras").then(|| face_of(&mut self.faces, ui.ctx(), &o.name, o.face)), lex: o.lex && list.on("Logo LeX"), me: o.me, name: o.name })
+                .map(|o| Person { head: list.on("Caras").then(|| self.faces.of(ui.ctx(), &o.name, o.face)), lex: o.lex && list.on("Logo LeX"), me: o.me, name: o.name })
                 .collect();
             tab::draw(p, kit, screen, "Jugadores", &people, base * list.float("Tamaño"), kit::paint_color(list.color("Color de fondo")));
         }
@@ -1060,19 +1066,45 @@ fn escape(ui: &Ui, kit: &Kit) -> bool {
     !kit.capturing && ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
-/// La cara de un jugador, lista para dibujar. Si cambia de skin, se cambia.
-fn face_of(faces: &mut HashMap<String, (players::Face, TextureHandle)>, context: &egui::Context, name: &str, face: Option<players::Face>) -> egui::TextureId {
-    let face = face.unwrap_or_else(players::plain_face);
-    let image = || ColorImage::from_rgba_unmultiplied([8, 8], face.as_flattened());
-    if faces.len() > 400 {
-        faces.clear();
+/// Las caras de los jugadores, listas para dibujar.
+#[derive(Default)]
+struct Faces {
+    all: HashMap<String, (players::Face, TextureHandle)>,
+    /// La de quien todavía no la tiene preparada.
+    plain: Option<TextureHandle>,
+    /// Las que se pueden preparar todavía en este fotograma.
+    left: u8,
+}
+
+impl Faces {
+    /// En una sala llena, prepararlas todas al abrir la lista se notaría: van unas
+    /// pocas en cada fotograma y en un suspiro están todas.
+    const EACH: u8 = 6;
+
+    /// La de un jugador. Si cambia de skin, se cambia.
+    fn of(&mut self, context: &egui::Context, name: &str, face: Option<players::Face>) -> egui::TextureId {
+        let face = face.unwrap_or_else(players::plain_face);
+        let image = |f: &players::Face| ColorImage::from_rgba_unmultiplied([8, 8], f.as_flattened());
+        let load = |f: &players::Face| context.load_texture("lex-cara", image(f), TextureOptions::NEAREST);
+        if self.all.len() > 400 {
+            self.all.clear();
+        }
+        match self.all.get_mut(name) {
+            Some((old, texture)) => {
+                if *old != face && self.left > 0 {
+                    self.left -= 1;
+                    *old = face;
+                    texture.set(image(&face), TextureOptions::NEAREST);
+                }
+                texture.id()
+            }
+            None if self.left == 0 => self.plain.get_or_insert_with(|| load(&players::plain_face())).id(),
+            None => {
+                self.left -= 1;
+                self.all.entry(name.into()).or_insert((face, load(&face))).1.id()
+            }
+        }
     }
-    let (old, texture) = faces.entry(name.into()).or_insert_with(|| (face, context.load_texture("lex-cara", image(), TextureOptions::NEAREST)));
-    if *old != face {
-        *old = face;
-        texture.set(image(), TextureOptions::NEAREST);
-    }
-    texture.id()
 }
 
 fn checks(now: f64) -> Vec<Check> {

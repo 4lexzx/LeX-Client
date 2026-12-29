@@ -1,6 +1,7 @@
 //! Los iconos de armadura y el cuadro de la barra, sacados de los paquetes de
 //! texturas que tienes puestos. Se leen aparte para no parar el juego.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,16 +13,31 @@ use lex_ui::kit::Kit;
 use crate::game::packs::parse_uuid;
 use crate::info;
 
-type Images = Vec<(String, ColorImage)>;
+type Images = HashMap<String, ColorImage>;
 /// La mira y los dos brillos, tal como los trae el paquete de LeX.
 type Plain = [Option<Image>; 3];
 
+/// Lo que se ha leído, y los nombres de los que han cambiado.
+type Found = (Images, Vec<String>, Plain);
+
 pub struct Icons {
-    found: Arc<Mutex<Option<(Images, Plain)>>>,
+    found: Arc<Mutex<Option<Found>>>,
     pub plain: Plain,
     /// Se guardan por si hay que volver a mandarlos a la tarjeta gráfica.
-    images: Images,
+    images: Arc<Images>,
+    /// Los que faltan por mandar.
+    waiting: VecDeque<String>,
     asked: Option<usize>,
+}
+
+/// Los que se mandan en cada fotograma: son más de cien, y todos de golpe se nota.
+const EACH: usize = 4;
+
+/// Los que no estaban o ya no son iguales.
+fn changed(old: &Images, new: &Images) -> Vec<String> {
+    let mut out: Vec<String> = new.iter().filter(|(name, image)| old.get(*name) != Some(*image)).map(|(name, _)| name.clone()).collect();
+    out.sort();
+    out
 }
 
 fn load(game: &Game) -> (Images, Plain) {
@@ -49,7 +65,7 @@ pub fn content() -> Option<PathBuf> {
 
 impl Icons {
     pub fn new() -> Icons {
-        Icons { found: Arc::default(), plain: [None, None, None], images: Vec::new(), asked: None }
+        Icons { found: Arc::default(), plain: [None, None, None], images: Arc::default(), waiting: VecDeque::new(), asked: None }
     }
 
     /// Cada vez que el juego rehace su lista de paquetes se vuelven a leer.
@@ -59,35 +75,58 @@ impl Icons {
         {
             let wait = self.asked.is_some();
             self.asked = Some(version);
-            let out = self.found.clone();
+            let (out, old) = (self.found.clone(), self.images.clone());
             std::thread::spawn(move || {
                 if wait {
                     // El juego guarda la lista un momento después de cambiarla.
                     std::thread::sleep(Duration::from_secs(2));
                 }
-                let images = crate::log::guard("iconos", || load(&Game::at(folder)));
-                *out.lock().unwrap_or_else(|e| e.into_inner()) = images;
+                let found = crate::log::guard("iconos", || {
+                    let (images, plain) = load(&Game::at(folder));
+                    let new = changed(&old, &images);
+                    (images, new, plain)
+                });
+                *out.lock().unwrap_or_else(|e| e.into_inner()) = found;
             });
         }
         let ready = self.found.try_lock().ok().and_then(|mut f| f.take());
-        if let Some((images, plain)) = ready {
+        if let Some((images, new, plain)) = ready {
             self.plain = plain;
             if !images.is_empty() {
-                self.images = images;
-                self.send(context, kit);
+                kit.items.retain(|name, _| images.contains_key(name));
+                self.images = Arc::new(images);
+                self.waiting.extend(new);
+            }
+        }
+        for _ in 0..EACH {
+            let Some(name) = self.waiting.pop_front() else { break };
+            if let Some(image) = self.images.get(&name) {
+                // Los de píxeles gordos se ven nítidos; los de más detalle, suaves.
+                let how = if image.resolution()[0] <= 32 { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
+                let texture = context.load_texture(format!("lex-{name}"), image.clone(), how);
+                kit.items.insert(name, texture);
             }
         }
     }
 
-    pub fn send(&self, context: &Context, kit: &mut Kit) {
-        kit.items = self
-            .images
-            .iter()
-            .map(|(name, image)| {
-                // Los de píxeles gordos se ven nítidos; los de más detalle, suaves.
-                let how = if image.resolution()[0] <= 32 { TextureOptions::NEAREST } else { TextureOptions::LINEAR };
-                (name.clone(), context.load_texture(format!("lex-{name}"), image.clone(), how))
-            })
-            .collect();
+    /// Otra tarjeta gráfica: hay que mandarlos todos.
+    pub fn again(&mut self) {
+        self.waiting = self.images.keys().cloned().collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Color32;
+
+    #[test]
+    fn only_what_is_different_is_sent_again() {
+        let one = |c: Color32| ColorImage::filled([2, 2], c);
+        let old = Images::from([("casco".into(), one(Color32::RED)), ("peto".into(), one(Color32::RED))]);
+        let new = Images::from([("casco".into(), one(Color32::RED)), ("peto".into(), one(Color32::BLUE)), ("botas".into(), one(Color32::RED))]);
+        assert_eq!(changed(&old, &new), ["botas", "peto"]);
+        assert!(changed(&new, &new).is_empty());
+        assert_eq!(changed(&Images::new(), &old).len(), 2);
     }
 }

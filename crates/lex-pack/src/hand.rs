@@ -19,7 +19,7 @@ pub fn add(files: &mut Files, d: &mut Json) {
     let mut bones = Map::new();
     let (mut zero, mut asks) = (String::new(), String::new());
     for (side, (arm, item, held, which)) in SIDES.into_iter().enumerate() {
-        let name = |i: usize| format!("variable.lex_h{}", side * 4 + i);
+        let name = |i: usize| format!("variable.lex_hand{}", side * 4 + i);
         let get = |which: u32, part: usize| ask(channel::VALUE, &[&which.to_string(), &part.to_string()]);
         bones.insert(item.into(), json!({ "scale": name(0) }));
         // El brazo solo se mueve si lleva algo, y nunca visto desde fuera.

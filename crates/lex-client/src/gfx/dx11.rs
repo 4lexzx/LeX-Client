@@ -168,11 +168,18 @@ impl Dx11 {
                 return Ok(());
             }
             let data = image.pixels().as_ptr().cast();
-            if let Some(pos) = delta.pos {
-                if let Some(t) = self.textures.get(&id) {
-                    let (x, y) = (pos[0] as u32, pos[1] as u32);
-                    self.context.UpdateSubresource(&t.resource, 0, Some(&D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 }), data, w * 4, 0);
-                }
+            let nearest = delta.options.magnification == TextureFilter::Nearest;
+            // Una imagen nueva del mismo tamaño va en la misma textura.
+            let old = self.textures.get(&id).filter(|t| {
+                let mut d = D3D11_TEXTURE2D_DESC::default();
+                t.resource.GetDesc(&mut d);
+                delta.pos.is_some() || (d.Width, d.Height, t.nearest, t.solid) == (w, h, nearest, false)
+            });
+            if let Some(t) = old {
+                let [x, y] = delta.pos.map_or([0, 0], |p| [p[0] as u32, p[1] as u32]);
+                self.context.UpdateSubresource(&t.resource, 0, Some(&D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 }), data, w * 4, 0);
+            }
+            if old.is_some() || delta.pos.is_some() {
                 return Ok(());
             }
             let desc = D3D11_TEXTURE2D_DESC {
@@ -188,7 +195,7 @@ impl Dx11 {
             let resource: ID3D11Texture2D = made!(|o| self.device.CreateTexture2D(&desc, Some(&D3D11_SUBRESOURCE_DATA { pSysMem: data, SysMemPitch: w * 4, SysMemSlicePitch: 0 }), Some(o)));
             let view = D3D11_SHADER_RESOURCE_VIEW_DESC { Format: desc.Format, ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D, Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1 } } };
             let view = made!(|o| self.device.CreateShaderResourceView(&resource, Some(&view), Some(o)));
-            self.textures.insert(id, Texture { resource, view, nearest: delta.options.magnification == TextureFilter::Nearest, solid: false });
+            self.textures.insert(id, Texture { resource, view, nearest, solid: false });
             Ok(())
         }
     }

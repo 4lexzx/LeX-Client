@@ -34,7 +34,7 @@ const OBLIVION: Beast = Beast {
     link: 2.7,
     rise: [-4.0, 2.0, 8.0],
     wag: 0.9,
-    size: 0.96,
+    size: 0.58,
     tilt: 66.0,
     ..PLAIN
 };
@@ -142,7 +142,7 @@ const INFERNO: Beast = Beast {
     link: 2.4,
     rise: [-6.0, 4.0, 14.0],
     wag: 1.3,
-    size: 1.0,
+    size: 0.62,
     tilt: 62.0,
     ..PLAIN
 };
@@ -287,7 +287,7 @@ const BONEBAT: Beast = Beast {
     link: 1.5,
     rise: [-4.0, 4.0, 18.0],
     wag: 1.5,
-    size: 1.08,
+    size: 0.66,
     tilt: 60.0,
     ..PLAIN
 };
@@ -387,7 +387,7 @@ fn bone_bat() -> Model {
 const PROUD: &[(Act, f32)] = &[(Act::Roar, 1.2), (Act::Fire, 1.4), (Act::Circle, 1.2), (Act::Loop, 0.9), (Act::Flutter, 0.9), (Act::Stretch, 0.8), (Act::Shake, 0.6)];
 const NIGHT: &[(Act, f32)] = &[(Act::Roar, 1.2), (Act::Loop, 1.1), (Act::Flutter, 1.3), (Act::Circle, 1.2), (Act::Stretch, 0.9), (Act::Shake, 0.8)];
 pub static ALL: [Pet; 3] = [
-    pet("pet-eclipsewyvern", "Guiverno del Olvido", shines(beats(temper(Nature::Flyer, PROUD, 1.75, 1.35, 0.95), 0.62), Star::Curl, 32.0), Rig::Wyvern(OBLIVION), oblivion),
-    pet("pet-infernowyvern", "Guiverno Infernal", shines(beats(temper(Nature::Flyer, PROUD, 1.52, 1.2, 0.85), 1.5), Star::Orbit, 19.0), Rig::Wyvern(INFERNO), inferno),
-    pet("pet-bonebat", "Murciélago de Huesos", shines(beats(temper(Nature::Flyer, NIGHT, 1.65, 1.3, 0.85), 1.5), Star::Hang, 24.0), Rig::Wyvern(BONEBAT), bone_bat),
+    pet("pet-eclipsewyvern", "Guiverno del Olvido", shines(beats(temper(Nature::Flyer, PROUD, 1.35, 1.4, 0.57), 0.62), Star::Curl, 32.0), Rig::Wyvern(OBLIVION), oblivion),
+    pet("pet-infernowyvern", "Guiverno Infernal", shines(beats(temper(Nature::Flyer, PROUD, 1.22, 1.3, 0.53), 1.5), Star::Orbit, 19.0), Rig::Wyvern(INFERNO), inferno),
+    pet("pet-bonebat", "Murciélago de Huesos", shines(beats(temper(Nature::Flyer, NIGHT, 1.3, 1.4, 0.52), 1.5), Star::Hang, 24.0), Rig::Wyvern(BONEBAT), bone_bat),
 ];

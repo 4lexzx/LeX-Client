@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use egui::{Color32, ColorImage, Context, Event, Modifiers, PointerButton, pos2};
 use lex_core::config::Profiles;
 use lex_core::{Category, Config, Value};
-use lex_cosmetics::catalog::Slot;
+use lex_cosmetics::catalog::{self, Slot};
 use lex_cosmetics::stage::Act;
 use lex_ui::closet::Dress;
 use lex_ui::home::{Launch, Order, Stage as State};
@@ -130,7 +130,7 @@ fn main() {
     menu(&mut s, "menu-color", vec![], &mut Menu::default());
     s.config.theme.tiles = false;
     let index = |s: &Stage, id: &str| s.config.modules.iter().position(|m| m.id == id);
-    for (name, id) in [("ajustes-teclas", "Teclas"), ("ajustes-mira", "Crosshair"), ("ajustes-fps", "FPS"), ("ajustes-armadura", "Armadura"), ("ajustes-optimizador", "Optimizador"), ("ajustes-zoom", "Zoom"), ("ajustes-nombre", "Nombre en F5"), ("ajustes-efectos", "Efectos")] {
+    for (name, id) in [("ajustes-teclas", "Teclas"), ("ajustes-mira", "Crosshair"), ("ajustes-fps", "FPS"), ("ajustes-armadura", "Armadura"), ("ajustes-optimizador", "Optimizador"), ("ajustes-zoom", "Zoom"), ("ajustes-nombre", "Nombre en F5"), ("ajustes-efectos", "Efectos"), ("ajustes-sonidos", "Sonidos de combate")] {
         let open = index(&s, id);
         menu(&mut s, name, vec![], &mut at(Tab::Modules, Filter::All, open));
     }
@@ -153,7 +153,7 @@ fn main() {
             s.config.theme.compact = false;
         }
     }
-    for (name, slot, i) in [("cosmeticos-auras", Slot::Aura, 0), ("cosmeticos-estelas", Slot::Trail, 0), ("cosmeticos-golpes", Slot::Hit, 2), ("cosmeticos-bajas", Slot::Kill, 3), ("cosmeticos-muertes", Slot::Death, 0)] {
+    for (name, slot, i) in [("cosmeticos-mascotas", Slot::Pet, 1), ("cosmeticos-cuervo", Slot::Pet, catalog::find(Slot::Pet, "pet-crow").unwrap_or(0)), ("cosmeticos-auras", Slot::Aura, 0), ("cosmeticos-estelas", Slot::Trail, 0), ("cosmeticos-golpes", Slot::Hit, 2), ("cosmeticos-bajas", Slot::Kill, 3), ("cosmeticos-muertes", Slot::Death, 0)] {
         if want(name) {
             let mut dress = Dress { worn: wear(&[Some(28)]), skin: dress.skin.clone() };
             dress.worn[slot.index()] = Some(i);

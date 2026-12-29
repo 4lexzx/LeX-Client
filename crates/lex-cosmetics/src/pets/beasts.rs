@@ -4,7 +4,7 @@
 use super::brain::{Act, Nature, Star};
 use super::kit::*;
 use super::rig::*;
-use super::{Pet, moving, pet, shines, temper};
+use super::{Pet, beats, moving, pet, shines, temper};
 use crate::model::{Bone, Face, Model, Paint, Spot, V3};
 use crate::paint::{RED, Ramp, brush, chance, cloud, lit, rgb};
 use crate::wings::{Hide, Skin};
@@ -37,7 +37,7 @@ const KILN: Beast = Beast {
     link: 1.9,
     rise: [-16.0, 0.0, 9.0],
     wag: 1.2,
-    size: 0.84,
+    size: 0.74,
     elbow: 1.0,
     prowl: 1.0,
     spur: 1.4,
@@ -408,7 +408,7 @@ const HOUND: Beast = Beast {
     link: 1.7,
     rise: [18.0, 6.0, 14.0],
     wag: 1.3,
-    size: 1.0,
+    size: 0.92,
     ..PLAIN
 };
 
@@ -499,7 +499,7 @@ const RAM: &[(Act, f32)] = &[(Act::Roar, 1.0), (Act::Shake, 1.0), (Act::Sniff, 1
 const HELL: &[(Act, f32)] = &[(Act::Howl, 1.2), (Act::Fire, 1.5), (Act::Roar, 1.0), (Act::Sit, 1.0), (Act::Lie, 0.9), (Act::Dig, 0.9), (Act::Pounce, 1.1), (Act::Chase, 0.9), (Act::Shake, 0.8), (Act::Scratch, 0.5), (Act::Stroll, 1.3), (Act::Sleep, 0.9)];
 
 pub static ALL: [Pet; 3] = [
-    pet("pet-obsidian", "Bestia de Obsidiana", shines(temper(Nature::Walker, WILD, 1.55, 0.0, 0.75), Star::Rake, 20.0), Rig::Beast(KILN), obsidian),
-    pet("pet-triceratops", "Triceratops", shines(temper(Nature::Rider, RAM, 0.9, 0.0, 0.5), Star::Charge, 23.0), Rig::Beast(TRICERATOPS), triceratops),
-    moving(pet("pet-cerberus", "Cerbero", shines(temper(Nature::Walker, HELL, 1.5, 0.0, 0.85), Star::Chorus, 21.0), Rig::Beast(HOUND), cerberus), 8, 10.0),
+    pet("pet-obsidian", "Bestia de Obsidiana", shines(temper(Nature::Walker, WILD, 1.42, 0.0, 0.66), Star::Rake, 20.0), Rig::Beast(KILN), obsidian),
+    pet("pet-triceratops", "Triceratops", shines(beats(temper(Nature::Rider, RAM, 0.9, 0.0, 0.5), 1.35), Star::Charge, 23.0), Rig::Beast(TRICERATOPS), triceratops),
+    moving(pet("pet-cerberus", "Cerbero", shines(temper(Nature::Walker, HELL, 1.42, 0.0, 0.78), Star::Chorus, 21.0), Rig::Beast(HOUND), cerberus), 8, 10.0),
 ];

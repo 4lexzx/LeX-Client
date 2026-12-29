@@ -24,8 +24,8 @@ const CROW: Beast = Beast {
     neck: [[2.4, 7.4], [3.0, 8.2], [3.5, 9.0], [3.9, 9.7]],
     jaw: [6.2, 10.2],
     tail: [-0.2, 1.3],
-    link: 1.4,
-    size: 0.72,
+    link: 1.6,
+    size: 0.62,
     ..PLAIN
 };
 
@@ -322,4 +322,4 @@ fn glint(b: &mut Bone, at: V3, far: f32) {
 
 const PERCH: &[(Act, f32)] = &[(Act::Clock, 2.0), (Act::Preen, 1.2), (Act::Roar, 1.3), (Act::Shake, 0.8), (Act::Flutter, 0.8), (Act::Peck, 0.9)];
 
-pub static ALL: [Pet; 1] = [pet("pet-crow", "Cuervo del Reloj", shines(temper(Nature::Percher, PERCH, 1.05, 1.5, 0.45), Star::Perch, 13.0), Rig::Bird(CROW), crow)];
+pub static ALL: [Pet; 1] = [pet("pet-crow", "Cuervo del Reloj", shines(temper(Nature::Percher, PERCH, 0.98, 1.5, 0.39), Star::Perch, 13.0), Rig::Bird(CROW), crow)];

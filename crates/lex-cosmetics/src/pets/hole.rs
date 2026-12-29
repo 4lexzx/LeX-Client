@@ -9,7 +9,7 @@ use super::{Pet, pet, shines, temper};
 use crate::model::Model;
 use crate::paint::{CLEAR, Ramp, brush, chance, lit};
 
-const VOID: Beast = Beast { core: [0.0, 4.6], size: 1.1, ..PLAIN };
+const VOID: Beast = Beast { core: [0.0, 4.6], size: 0.7, ..PLAIN };
 /// De lo que se está tragando a lo que brilla: naranja claro, crema y blanco.
 const LIGHT: Ramp = Ramp([0xC96F2E, 0xF0A452, 0xFFCF8C, 0xFFE9C2, 0xFFF8E6, 0xFFFFFF]);
 const HALO: f32 = 5.7;
@@ -111,4 +111,4 @@ fn black_hole() -> Model {
 
 const COSMIC: &[(Act, f32)] = &[(Act::Roar, 1.0), (Act::Loop, 0.8), (Act::Flutter, 0.9), (Act::Circle, 1.0)];
 
-pub static ALL: [Pet; 1] = [pet("pet-blackhole", "Agujero Negro", shines(temper(Nature::Flyer, COSMIC, 1.5, 1.2, 0.3), Star::Burst, 24.0), Rig::Spirit(VOID), black_hole)];
+pub static ALL: [Pet; 1] = [pet("pet-blackhole", "Agujero Negro", shines(temper(Nature::Flyer, COSMIC, 1.2, 1.25, 0.19), Star::Burst, 24.0), Rig::Spirit(VOID), black_hole)];

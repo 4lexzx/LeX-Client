@@ -12,6 +12,7 @@ raster = []
 [dependencies]
 lex-core.workspace = true
 lex-cosmetics.workspace = true
+lex-sound.workspace = true
 egui.workspace = true
 png.workspace = true
 

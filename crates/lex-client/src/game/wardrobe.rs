@@ -2,7 +2,7 @@
 //! cada fotograma, así que cambiarse es instantáneo.
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -15,6 +15,10 @@ use crate::warning;
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 /// Cuándo se escribió lo último que se ha leído.
 static SEEN: Mutex<Option<SystemTime>> = Mutex::new(None);
+/// Quien lee o escribe el archivo, de uno en uno.
+static ONE: Mutex<()> = Mutex::new(());
+/// Las ranuras que han cambiado y no están guardadas todavía.
+static CHANGED: [AtomicBool; Slot::ALL.len()] = [const { AtomicBool::new(false) }; Slot::ALL.len()];
 
 fn written() -> Option<SystemTime> {
     FILE.get().and_then(|f| std::fs::metadata(f).ok()?.modified().ok())
@@ -35,6 +39,7 @@ pub fn load(dir: &std::path::Path) {
 
 /// Si el launcher ha cambiado lo que llevas, se pone ya.
 pub fn refresh() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let now = written();
     if now.is_some() && now != *SEEN.lock().unwrap_or_else(|e| e.into_inner()) {
         put_on();
@@ -44,7 +49,8 @@ pub fn refresh() {
 fn put_on() {
     note();
     let saved = read();
-    for slot in Slot::ALL {
+    // Lo que acabas de elegir en el juego manda sobre lo que hubiera guardado.
+    for slot in Slot::ALL.into_iter().filter(|s| !CHANGED[s.index()].load(Ordering::Acquire)) {
         let on = saved.get(slot.key()).and_then(Json::as_str).and_then(|id| catalog::find(slot, id));
         show(slot, on);
     }
@@ -62,8 +68,22 @@ pub fn worn(slot: Slot) -> Option<usize> {
 /// Se pone (o se quita) algo y se recuerda para la próxima vez.
 pub fn wear(slot: Slot, on: Option<usize>) {
     show(slot, on);
+    CHANGED[slot.index()].store(true, Ordering::Release);
+    // El disco puede tardar, y esto se llama dibujando el juego.
+    std::thread::spawn(save);
+}
+
+fn save() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = read();
-    saved.insert(slot.key().into(), on.and_then(|i| catalog::of(slot).get(i)).map_or(Json::Null, |i| i.id.into()));
+    let mut any = false;
+    for slot in Slot::ALL.into_iter().filter(|s| CHANGED[s.index()].swap(false, Ordering::AcqRel)) {
+        saved.insert(slot.key().into(), worn(slot).and_then(|i| catalog::of(slot).get(i)).map_or(Json::Null, |i| i.id.into()));
+        any = true;
+    }
+    if !any {
+        return;
+    }
     if let Some(f) = FILE.get()
         && let Err(e) = std::fs::write(f, serde_json::to_vec_pretty(&saved).unwrap_or_default())
     {

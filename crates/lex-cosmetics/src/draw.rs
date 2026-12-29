@@ -3,10 +3,16 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use crate::model::{ACROSS, Face, Model, Moves, Picture, Rgba, SKELETON, Sheet, V3};
-use crate::molang::Values;
+use crate::model::{Picture, Rgba, V3};
 
+mod faces;
+mod figure;
+mod join;
+mod plot;
 mod sprites;
+use faces::Placed;
+pub use faces::Look;
+pub use figure::Figure;
 pub use sprites::{Mix, Sprite};
 
 /// Matriz de 3×4: giro y escala, y al final el desplazamiento.
@@ -29,6 +35,10 @@ impl Pose {
     pub fn at(self, p: V3) -> V3 {
         self.0.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3])
     }
+    /// Cuatro puntos de una vez.
+    fn four(&self, [x, y, z]: &Four) -> Four {
+        self.0.map(|r| std::array::from_fn(|i| r[0] * x[i] + r[1] * y[i] + r[2] * z[i] + r[3]))
+    }
     pub fn moved(by: V3) -> Pose {
         Pose([[1.0, 0.0, 0.0, by[0]], [0.0, 1.0, 0.0, by[1]], [0.0, 0.0, 1.0, by[2]]])
     }
@@ -47,11 +57,19 @@ impl Pose {
         let z = Pose([[cz, -sz, 0.0, 0.0], [sz, cz, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
         z.then(y).then(x)
     }
+    /// Lo deja del revés, como en un espejo.
+    fn mirrored(self) -> bool {
+        let [a, b, c] = self.0;
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]) < 0.0
+    }
     /// Alrededor de un punto (ya con la X dada la vuelta).
     pub fn around(pivot: V3, inner: Pose) -> Pose {
         Pose::moved(pivot).then(inner).then(Pose::moved(pivot.map(|v| -v)))
     }
 }
+
+/// Cuatro puntos: sus X, sus Y y sus Z.
+type Four = [[f32; 4]; 3];
 
 /// El juego mira los modelos con la X al revés.
 fn flip(p: V3) -> V3 {
@@ -61,56 +79,34 @@ fn flip(p: V3) -> V3 {
 /// Un cuadrilátero listo para pintar, en unidades del modelo.
 #[derive(Clone, Debug)]
 pub struct Quad {
-    pub corners: [V3; 4],
-    /// Píxeles de la textura en cada esquina.
-    pub uv: [[f32; 2]; 4],
+    /// Sus esquinas, con las X, las Y y las Z cada una por su lado. Van arriba a la
+    /// izquierda, arriba a la derecha, abajo a la derecha y abajo a la izquierda,
+    /// vista desde fuera.
+    pub at: Four,
+    /// Su dibujo en la textura: de dónde a dónde, en píxeles.
+    pub uv: [f32; 4],
     pub texture: usize,
     /// No le afecta la luz.
     pub glow: bool,
+    pub look: Look,
+    /// Es de algo cerrado y sin agujeros, y por detrás no se ve nunca: 1, o -1 si
+    /// está del revés. Con 0 se ve por los dos lados.
+    pub closed: i8,
+}
+
+impl Quad {
+    pub fn corners(&self) -> [V3; 4] {
+        let [x, y, z] = &self.at;
+        std::array::from_fn(|i| [x[i], y[i], z[i]])
+    }
+    /// Las esquinas, como se guardan aquí.
+    pub(crate) fn sides(corners: [V3; 4]) -> Four {
+        std::array::from_fn(|k| corners.map(|c| c[k]))
+    }
 }
 
 /// Cómo están los huesos del jugador: cuánto gira y se desplaza cada uno.
 pub type Stance<'a> = &'a dyn Fn(&str) -> [V3; 2];
-
-/// Los cuadriláteros de un modelo en un momento dado.
-pub fn mesh(model: &Model, sheet: &Sheet, moves: &Moves, values: &Values, stance: Stance, texture: usize, out: &mut Vec<Quad>) {
-    let mut body: Vec<(&str, Pose)> = Vec::with_capacity(SKELETON.len());
-    for (name, up, pivot) in SKELETON {
-        let parent = body.iter().find(|b| b.0 == up).map_or(Pose::HOME, |b| b.1);
-        let [turn, shift] = stance(name);
-        body.push((name, parent.then(Pose::moved(flip(shift))).then(Pose::around(flip(pivot), Pose::turned(turn)))));
-    }
-    let mut poses: Vec<Pose> = Vec::with_capacity(model.bones.len());
-    for (i, bone) in model.bones.iter().enumerate() {
-        let parent = model.bones[..i].iter().position(|b| b.name == bone.parent).map(|j| poses[j]).or_else(|| body.iter().find(|b| b.0 == bone.parent).map(|b| b.1)).unwrap_or(Pose::HOME);
-        let [turn, shift, scale] = moves.of(i, values);
-        let turn = std::array::from_fn(|k| bone.rotation[k] + turn[k]);
-        let own = Pose::moved([-shift[0] * ACROSS, shift[1], shift[2]]).then(Pose::around(flip(bone.pivot), Pose::turned(turn).then(Pose::scaled(scale))));
-        poses.push(parent.then(own));
-        if scale.iter().any(|s| s.abs() < 0.001) {
-            continue;
-        }
-        for (c, cube) in bone.cubes.iter().enumerate() {
-            let pose = if cube.rotation == [0.0; 3] { poses[i] } else { poses[i].then(Pose::around(flip(cube.pivot), Pose::turned(cube.rotation))) };
-            let (low, high) = (cube.origin.map(|v| v - cube.inflate), std::array::from_fn::<f32, 3, _>(|k| cube.origin[k] + cube.size[k] + cube.inflate));
-            for face in Face::ALL {
-                let Some([x, y, w, h]) = sheet.places.get(&(i, c, face)) else { continue };
-                let ([x0, y0, z0], [x1, y1, z1]) = (low, high);
-                // Arriba-izquierda, arriba-derecha, abajo-derecha y abajo-izquierda.
-                let corners = match face {
-                    Face::North => [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
-                    Face::South => [[x1, y1, z1], [x0, y1, z1], [x0, y0, z1], [x1, y0, z1]],
-                    Face::East => [[x1, y1, z0], [x1, y1, z1], [x1, y0, z1], [x1, y0, z0]],
-                    Face::West => [[x0, y1, z1], [x0, y1, z0], [x0, y0, z0], [x0, y0, z1]],
-                    Face::Up => [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
-                    Face::Down => [[x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0]],
-                };
-                let (u0, v0, u1, v1) = (*x as f32, *y as f32, (x + w) as f32, (y + h) as f32);
-                out.push(Quad { corners: corners.map(|p| pose.at(flip(p))), uv: [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], texture, glow: bone.glow });
-            }
-        }
-    }
-}
 
 /// Desde dónde se mira.
 #[derive(Clone, Copy, Debug)]
@@ -127,17 +123,44 @@ pub struct View {
 /// La cámara está lejos: poca perspectiva, como en los menús del juego.
 const FAR: f32 = 160.0;
 
-impl View {
-    /// Dónde cae un punto: píxeles desde el centro, distancia y cuánto encoge.
-    pub(crate) fn eye(self) -> impl Fn(V3) -> [f32; 4] {
-        let ([sy, sp], [cy, cp]) = ([self.yaw, self.pitch].map(|a| a.to_radians().sin()), [self.yaw, self.pitch].map(|a| a.to_radians().cos()));
-        move |p| {
-            let [x, y, z] = [p[0] + self.center[0], p[1] - self.center[1], p[2] - self.center[2]];
+/// Lo mismo, con las cuentas hechas.
+struct Lens {
+    turn: [f32; 4],
+    center: V3,
+    zoom: f32,
+    /// Dónde queda el centro en la imagen.
+    middle: [f32; 2],
+}
+
+impl Lens {
+    /// Columna, fila y cercanía de cuatro puntos, y lo lejos que están.
+    fn four(&self, [x, y, z]: &Four) -> (Four, [f32; 4]) {
+        let ([sy, cy, sp, cp], [cx, up, cz]) = (self.turn, self.center);
+        let mut out = [[0.0; 4]; 4];
+        for i in 0..4 {
+            let (x, y, z) = (x[i] + cx, y[i] - up, z[i] - cz);
             // De frente se mira hacia +Z, con el jugador mirando a −Z.
             let (x, z) = (x * cy + z * sy, z * cy - x * sy);
             let (y, z) = (y * cp - z * sp, z * cp + y * sp);
             let near = FAR / (FAR + z).max(1.0);
-            [-x * self.zoom * near, -y * self.zoom * near, z, near]
+            (out[0][i], out[1][i]) = (self.middle[0] - x * self.zoom * near, self.middle[1] - y * self.zoom * near);
+            (out[2][i], out[3][i]) = (near, z);
+        }
+        ([out[0], out[1], out[2]], out[3])
+    }
+}
+
+impl View {
+    fn lens(self, middle: [f32; 2]) -> Lens {
+        let ([sy, cy], [sp, cp]) = (<[f32; 2]>::from(self.yaw.to_radians().sin_cos()), <[f32; 2]>::from(self.pitch.to_radians().sin_cos()));
+        Lens { turn: [sy, cy, sp, cp], center: self.center, zoom: self.zoom, middle }
+    }
+    /// Dónde cae un punto: píxeles desde el centro, distancia y cuánto encoge.
+    pub(crate) fn eye(self) -> impl Fn(V3) -> [f32; 4] {
+        let lens = self.lens([0.0; 2]);
+        move |p| {
+            let ([x, y, near], far) = lens.four(&p.map(|v| [v; 4]));
+            [x[0], y[0], far[0], near[0]]
         }
     }
     /// La cámara que deja todo dentro de `w`×`h` píxeles, centrado.
@@ -145,7 +168,7 @@ impl View {
         let mut view = View { yaw, pitch, center: [0.0; 3], zoom: 1.0 };
         // Primero el centro de lo que ocupa, y luego se afina con la perspectiva.
         let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for p in quads.iter().flat_map(|q| q.corners) {
+        for p in quads.iter().flat_map(Quad::corners) {
             for i in 0..3 {
                 (low[i], high[i]) = (low[i].min(p[i]), high[i].max(p[i]));
             }
@@ -157,7 +180,7 @@ impl View {
         for _ in 0..3 {
             let eye = view.eye();
             let (mut a, mut b) = ([f32::MAX; 2], [f32::MIN; 2]);
-            for p in quads.iter().flat_map(|q| q.corners).map(&eye) {
+            for p in quads.iter().flat_map(Quad::corners).map(&eye) {
                 for i in 0..2 {
                     (a[i], b[i]) = (a[i].min(p[i]), b[i].max(p[i]));
                 }
@@ -175,13 +198,44 @@ impl View {
     }
 }
 
-/// Donde se dibuja. Se aprovecha de un fotograma a otro.
+/// Lo que hay que dibujar.
+pub struct Scene<'a> {
+    pub quads: &'a [Quad],
+    pub textures: &'a [&'a Picture],
+    /// Las partículas, con su hoja de dibujos.
+    pub sprites: &'a [Sprite],
+    pub sheet: &'a Picture,
+    pub view: View,
+    pub size: [usize; 2],
+    /// Puntos por píxel en cada eje, hasta cuatro.
+    pub soft: usize,
+}
+
+/// Quien dibuja. Lo que necesita se aprovecha de una imagen a otra.
 #[derive(Default)]
 pub struct Canvas {
-    w: usize,
-    h: usize,
     /// Luz de más, de 0 a 1.
     pub light: f32,
+    /// Los colores salen ya multiplicados por lo que tapan, que es como los quiere
+    /// quien va a ponerlos encima de otra cosa.
+    pub over: bool,
+    /// Lo más lejos del centro que ha caído algo, hacia los lados, en unidades del
+    /// modelo.
+    pub(crate) wide: f32,
+    slates: Vec<Slate>,
+}
+
+/// Donde pinta cada hilo: unas pocas filas, siempre en el mismo sitio, que así no
+/// salen de la memoria rápida del procesador.
+#[derive(Default)]
+struct Slate {
+    w: usize,
+    /// Puntos de cada fila en la memoria: unos cuantos más, para poder ir de cuatro
+    /// en cuatro hasta el final.
+    stride: usize,
+    /// Qué filas de la imagen tiene ahora: la primera y cuántas.
+    top: usize,
+    rows: usize,
     color: Vec<Rgba>,
     /// Lo cerca que está lo último pintado en cada punto; 0 nada.
     near: Vec<f32>,
@@ -193,234 +247,102 @@ pub struct Canvas {
 /// Una fila sin nada.
 const EMPTY: [u32; 2] = [u32::MAX, 0];
 
-/// Un cuadrilátero ya en la imagen.
-struct Placed<'a> {
-    /// Píxel y cercanía de cada esquina.
-    at: [[f32; 3]; 4],
-    uv: [[f32; 2]; 4],
-    /// De dónde a dónde de la textura puede leer.
-    limit: [[f32; 2]; 2],
-    /// De qué fila a qué fila.
-    rows: [f32; 2],
-    texture: &'a Picture,
-    light: f32,
-}
-
-/// Unas filas de la imagen: cada hilo pinta las suyas.
-struct Band<'a> {
-    w: usize,
-    /// La primera.
-    top: usize,
-    color: &'a mut [Rgba],
-    near: &'a mut [f32],
-    spans: &'a mut [[u32; 2]],
-    out: &'a mut [Rgba],
+impl Slate {
+    /// Vacía y en su sitio.
+    fn clear(&mut self, w: usize, top: usize, rows: usize) {
+        if self.w != w || self.spans.len() < rows {
+            (self.w, self.stride) = (w, w.next_multiple_of(4) + 4);
+            let n = self.stride * rows;
+            (self.color, self.near, self.spans) = (vec![[0; 4]; n], vec![0.0; n], vec![EMPTY; rows]);
+        }
+        for (y, span) in self.spans.iter_mut().enumerate() {
+            let [from, to] = std::mem::replace(span, EMPTY).map(|x| x as usize);
+            if from < to {
+                self.color[y * self.stride + from..y * self.stride + to].fill([0; 4]);
+                self.near[y * self.stride + from..y * self.stride + to].fill(0.0);
+            }
+        }
+        (self.top, self.rows) = (top, rows);
+    }
 }
 
 /// Filas de cada trozo, ya con los puntos de más.
 const ROWS: usize = 48;
 /// Puntos que merecen un hilo más.
-const LANE: f32 = 400_000.0;
+const LANE: f32 = 1_600_000.0;
 
 impl Canvas {
-    /// Dibuja cuadriláteros con sus texturas. `soft` puntos por píxel en cada eje.
-    pub fn render(&mut self, quads: &[Quad], textures: &[&Picture], view: View, w: usize, h: usize, soft: usize) -> Picture {
-        self.render_with(quads, textures, &[], &Picture::default(), view, w, h, soft)
-    }
-
-    /// Los cuadriláteros y, encima, las partículas con su hoja de dibujos.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_with(&mut self, quads: &[Quad], textures: &[&Picture], sprites: &[Sprite], sheet: &Picture, view: View, w: usize, h: usize, soft: usize) -> Picture {
-        if (self.w, self.h) != (w * soft, h * soft) {
-            (self.w, self.h) = (w * soft, h * soft);
-            let n = self.w * self.h;
-            (self.color, self.near, self.spans) = (vec![[0; 4]; n], vec![0.0; n], vec![EMPTY; self.h]);
-        }
-        let mut out = Picture::new(w, h);
-        if self.color.is_empty() {
-            return out;
-        }
-        let view = View { zoom: view.zoom * soft as f32, ..view };
-        let eye = view.eye();
-        let middle = [self.w as f32 / 2.0, self.h as f32 / 2.0];
-        let placed: Vec<Placed> = quads
-            .iter()
-            .filter_map(|q| {
-                let at = q.corners.map(&eye).map(|[x, y, _, near]| [middle[0] + x, middle[1] + y, near]);
-                let light = if q.glow { 1.0 } else { shade(q) };
-                let (low, high) = q.uv.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), t| ([l[0].min(t[0]), l[1].min(t[1])], [h[0].max(t[0]), h[1].max(t[1])]));
-                Some(Placed {
-                    at,
-                    uv: q.uv,
-                    // Un pelo hacia dentro: el borde exacto caería en el dibujo de al lado.
-                    limit: [low, [0, 1].map(|i| (high[i] - 0.01).max(low[i]))],
-                    rows: at.iter().fold([f32::MAX, f32::MIN], |[l, h], p| [l.min(p[1]), h.max(p[1])]),
-                    texture: textures.get(q.texture)?,
-                    light: light + (1.0 - light) * self.light,
-                })
-            })
-            .collect();
-        let ready = self.ready(sprites, view);
-        // Con poco que pintar, repartirlo cuesta más que hacerlo.
-        let whole = (self.w * self.h) as f32;
-        let work = placed.iter().map(|q| q.area().min(whole)).sum::<f32>() + ready.iter().map(|r| r.area().min(whole)).sum::<f32>();
-        let lanes = 1 + (work / LANE) as usize;
-        // Cada trozo, de un hilo: ninguno toca lo de otro.
-        let (w, rows) = (self.w, ROWS.next_multiple_of(soft));
-        let parts = self.color.chunks_mut(rows * w).zip(self.near.chunks_mut(rows * w)).zip(self.spans.chunks_mut(rows)).zip(out.px.chunks_mut(rows / soft * (w / soft)));
-        let bands: Vec<_> = parts.enumerate().map(|(i, (((color, near), spans), out))| Mutex::new(Band { w, top: i * rows, color, near, spans, out })).collect();
-        crate::spread_over(lanes, bands.len(), |i| {
-            let mut band = bands[i].lock().unwrap_or_else(PoisonError::into_inner);
-            band.clear();
-            let (top, end) = (band.top as f32, (band.top + band.spans.len()) as f32);
-            let here = |rows: [f32; 2]| rows[0] < end + 1.0 && rows[1] > top - 1.0;
-            for q in placed.iter().filter(|q| here(q.rows)) {
-                for tri in [[0, 1, 2], [0, 2, 3]] {
-                    band.triangle(tri.map(|i| q.at[i]), tri.map(|i| q.uv[i]), q);
-                }
-            }
-            for r in ready.iter().filter(|r| here(r.rows)) {
-                r.paint(sheet, &mut band);
-            }
-            match soft {
-                1 => band.shrink::<1>(),
-                2 => band.shrink::<2>(),
-                3 => band.shrink::<3>(),
-                4 => band.shrink::<4>(),
-                _ => unreachable!("como mucho, 4 puntos por píxel"),
-            }
-        });
-        drop(bands);
+    /// Lo mismo en una imagen suelta.
+    pub fn render(&mut self, scene: &Scene) -> Picture {
+        let mut out = Picture::new(scene.size[0], scene.size[1]);
+        self.render_to(scene, &mut out.px, |c| c);
         out
     }
-}
 
-impl Placed<'_> {
-    /// Cuántos puntos ocupa.
-    fn area(&self) -> f32 {
-        let [a, b, c, d] = self.at;
-        ((c[0] - a[0]) * (d[1] - b[1]) - (c[1] - a[1]) * (d[0] - b[0])).abs() / 2.0
-    }
-}
-
-impl Band<'_> {
-    /// En esa fila se pinta de una columna a otra.
-    fn mark(&mut self, row: usize, from: usize, to: usize) {
-        let span = &mut self.spans[row];
-        *span = [span[0].min(from as u32), span[1].max(to as u32)];
-    }
-
-    /// Quita lo del dibujo anterior, que es solo donde hubo algo.
-    fn clear(&mut self) {
-        for (y, span) in self.spans.iter_mut().enumerate() {
-            let [from, to] = std::mem::replace(span, EMPTY).map(|x| x as usize);
-            if from < to {
-                self.color[y * self.w + from..y * self.w + to].fill([0; 4]);
-                self.near[y * self.w + from..y * self.w + to].fill(0.0);
-            }
-        }
-    }
-
-    /// Junta los puntos de más en píxeles: `S` por `S` en cada uno. El color de un
-    /// punto ya va multiplicado por lo que tapa.
-    fn shrink<const S: usize>(&mut self) {
-        let (all, w) = ((S * S) as u32, self.w / S);
-        for ((line, spans), color) in self.out.chunks_mut(w).zip(self.spans.chunks(S)).zip(self.color.chunks(S * self.w)) {
-            let [from, to] = spans.iter().fold(EMPTY, |a, s| [a[0].min(s[0]), a[1].max(s[1])]).map(|x| x as usize);
-            if from >= to {
-                continue;
-            }
-            for (x, px) in line.iter_mut().enumerate().take(to.div_ceil(S)).skip(from / S) {
-                // Dos colores en cada número: se suman de dos en dos.
-                let (mut rb, mut ga) = (0u32, 0u32);
-                for row in color.chunks_exact(self.w) {
-                    for c in &row[x * S..x * S + S] {
-                        let c = u32::from_le_bytes(*c);
-                        rb += c & 0x00FF_00FF;
-                        ga += c >> 8 & 0x00FF_00FF;
-                    }
-                }
-                let (sum, a) = ([rb & 0xFFFF, ga & 0xFFFF, rb >> 16], ga >> 16);
-                if a == 255 * all {
-                    let [r, g, b] = sum.map(|v| (v / all) as u8);
-                    *px = [r, g, b, 255];
-                } else if a > 0 {
-                    let [r, g, b] = sum.map(|v| (v * 255 / a).min(255) as u8);
-                    *px = [r, g, b, (a / all) as u8];
-                }
-            }
-        }
-    }
-
-    /// Fila a fila, solo de borde a borde.
-    fn triangle(&mut self, p: [[f32; 3]; 3], uv: [[f32; 2]; 3], q: &Placed) {
-        let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
-        if area.abs() < 1e-3 {
+    /// Llena `out`, que tiene un sitio por píxel. `make`: lo que se guarda de cada
+    /// color.
+    pub fn render_to<T: Copy + Send>(&mut self, scene: &Scene, out: &mut [T], make: impl Fn(Rgba) -> T + Sync) {
+        let (soft, [w, h]) = (scene.soft.clamp(1, 4), scene.size);
+        self.wide = 0.0;
+        if w * h == 0 {
             return;
         }
-        let range = |i: usize, least: usize, most: usize| {
-            let (low, high) = p.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v[i]), h.max(v[i])));
-            ((low - 0.5).ceil().max(least as f32) as usize, (high + 0.5).floor().clamp(0.0, most as f32) as usize)
-        };
-        let ((x0, x1), (y0, y1)) = (range(0, 0, self.w), range(1, self.top, self.top + self.spans.len()));
-        // El peso de cada esquina es un plano: valor en el origen y por píxel.
-        let weight = |a: usize, b: usize| [(p[a][0] * p[b][1] - p[b][0] * p[a][1]) / area, (p[a][1] - p[b][1]) / area, (p[b][0] - p[a][0]) / area];
-        let w = [weight(1, 2), weight(2, 0), weight(0, 1)];
-        // Lo que cambia por la imagen: cercanía, y la textura por la cercanía.
-        let plane = |v: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| w[0][k] * v[0] + w[1][k] * v[1] + w[2][k] * v[2]) };
-        let near = plane([p[0][2], p[1][2], p[2][2]]);
-        let u = plane([0, 1, 2].map(|i| uv[i][0] * p[i][2]));
-        let v = plane([0, 1, 2].map(|i| uv[i][1] * p[i][2]));
-        let Placed { limit, texture, light, .. } = q;
-        for y in y0..y1 {
-            let py = y as f32 + 0.5;
-            let (mut from, mut to) = (x0 as f32, x1 as f32);
-            for [c, dx, dy] in w {
-                // Con algo de margen: si no, en la diagonal quedarían grietas.
-                let at = c + dy * py + 1e-4;
-                if dx > 0.0 {
-                    from = from.max(-at / dx - 0.5);
-                } else if dx < 0.0 {
-                    to = to.min(-at / dx + 0.5);
-                } else if at < 0.0 {
-                    to = from;
-                }
-            }
-            let (a, b) = (from.ceil().max(0.0) as usize, to.floor().clamp(0.0, self.w as f32) as usize);
-            if a >= b {
-                continue;
-            }
-            self.mark(y - self.top, a, b);
-            let row = (y - self.top) * self.w;
-            for x in a..b {
-                let px = x as f32 + 0.5;
-                let here = near[0] + near[1] * px + near[2] * py;
-                let at = row + x;
-                if here <= self.near[at] {
-                    continue;
-                }
-                let (tu, tv) = ((u[0] + u[1] * px + u[2] * py) / here, (v[0] + v[1] * px + v[2] * py) / here);
-                let [r, g, b, alpha] = texture.at(tu.clamp(limit[0][0], limit[1][0]) as usize, tv.clamp(limit[0][1], limit[1][1]) as usize);
-                if alpha == 0 {
-                    continue;
-                }
-                // Como en el juego: cuanto menos opaco, más luz propia tiene el píxel.
-                let l = light + (1.0 - light) * (1.0 - f32::from(alpha) / 255.0);
-                self.color[at] = [(f32::from(r) * l) as u8, (f32::from(g) * l) as u8, (f32::from(b) * l) as u8, 255];
-                self.near[at] = here;
+        let view = View { zoom: scene.view.zoom * soft as f32, ..scene.view };
+        let size = [w * soft, h * soft];
+        let middle = size.map(|v| v as f32 / 2.0);
+        let lens = view.lens(middle);
+        let mut wide = 0.0f32;
+        let mut placed: Vec<Placed> = Vec::with_capacity(scene.quads.len());
+        for q in scene.quads {
+            let (at, far) = lens.four(&q.at);
+            wide = at[0].iter().fold(wide, |m, x| m.max((x - middle[0]).abs()));
+            // Pegado a la cámara, o detrás de ella: no se ve.
+            if q.look != Look::Empty && far.iter().all(|z| *z > FAR * -0.97) && let Some(art) = scene.textures.get(q.texture) {
+                placed.extend(Placed::new(q, &at, art, size, self.light));
             }
         }
+        self.wide = wide / view.zoom.max(0.01);
+        // Primero las de delante: lo que tapan ya no hay que pintarlo.
+        let mut order: Vec<u64> = placed.iter().zip(0u64..).map(|(p, i)| u64::from(!p.plot.front.max(0.0).to_bits()) << 32 | i).collect();
+        order.sort_unstable();
+        let order: Vec<([u16; 2], u32)> = order.into_iter().map(|k| (placed[k as u32 as usize].plot.rows, k as u32)).collect();
+        let ready = sprites::ready(scene.sprites, scene.sheet, &lens, size);
+        // Con poco que pintar, repartirlo cuesta más que hacerlo.
+        let whole = (size[0] * size[1]) as f32;
+        let work = placed.iter().map(|p| &p.plot).chain(ready.iter().map(|r| &r.plot)).map(|p| p.area().min(whole)).sum::<f32>();
+        let lanes = 1 + (work / LANE) as usize;
+        // Cada trozo, de un hilo: ninguno toca lo de otro.
+        let (rows, over) = (ROWS.next_multiple_of(soft), self.over);
+        let slates = Mutex::new(std::mem::take(&mut self.slates));
+        let parts: Vec<_> = out.chunks_mut(rows / soft * w).map(Mutex::new).collect();
+        crate::spread_over(lanes, parts.len(), |i| {
+            let lock = |m: &Mutex<Vec<Slate>>| -> Option<Slate> { m.lock().unwrap_or_else(PoisonError::into_inner).pop() };
+            let mut slate = lock(&slates).unwrap_or_default();
+            let mut out = parts[i].lock().unwrap_or_else(PoisonError::into_inner);
+            let (top, end) = (i * rows, (i * rows + rows).min(size[1]));
+            slate.clear(size[0], top, end - top);
+            let here = |r: [u16; 2]| usize::from(r[0]) < end && usize::from(r[1]) > top;
+            for (_, which) in order.iter().filter(|t| here(t.0)) {
+                placed[*which as usize].paint(&mut slate);
+            }
+            for r in ready.iter().filter(|r| here(r.plot.rows)) {
+                r.paint(scene.sheet, &mut slate);
+            }
+            match soft {
+                1 => slate.join::<1, T>(&mut out, over, &make),
+                2 => slate.join::<2, T>(&mut out, over, &make),
+                3 => slate.join::<3, T>(&mut out, over, &make),
+                _ => slate.join::<4, T>(&mut out, over, &make),
+            }
+            slates.lock().unwrap_or_else(PoisonError::into_inner).push(slate);
+        });
+        self.slates = slates.into_inner().unwrap_or_else(PoisonError::into_inner);
     }
-}
-
-/// Un dibujo suelto.
-pub fn render(quads: &[Quad], textures: &[&Picture], view: View, w: usize, h: usize, soft: usize) -> Picture {
-    Canvas::default().render(quads, textures, view, w, h, soft)
 }
 
 /// Luz del juego: más por arriba, menos por los lados y por debajo.
 fn shade(q: &Quad) -> f32 {
-    let [a, b, _, d] = q.corners;
+    let [a, b, _, d] = q.corners();
     let (u, v): (V3, V3) = (std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| d[i] - a[i]));
     let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     let len = n.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
@@ -437,8 +359,79 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use crate::model::Paint;
-    use crate::molang::Names;
+    use crate::model::{Face, Model, Moves, Paint, Sheet};
+    use crate::molang::{Names, Values};
+
+    fn faces(m: &Model, sheet: &Sheet) -> Vec<Quad> {
+        let (mut names, mut quads) = (Names::default(), Vec::new());
+        Figure::new(m, sheet, Moves::new(m, &mut names).unwrap()).pose(&Values::default(), &|_| [[0.0; 3]; 2], 0, &mut quads);
+        quads
+    }
+
+    fn render(quads: &[Quad], textures: &[&Picture], view: View, size: [usize; 2], soft: usize) -> Picture {
+        Canvas::default().render(&Scene { quads, textures, sprites: &[], sheet: &Picture::default(), view, size, soft })
+    }
+
+    /// El mismo dibujo sin ningún atajo: punto a punto y todas las caras.
+    fn slow(quads: &[Quad], textures: &[&Picture], view: View, w: usize, h: usize) -> Vec<Rgba> {
+        let eye = view.eye();
+        let (mut out, mut nears) = (vec![[0; 4]; w * h], vec![0.0f64; w * h]);
+        for q in quads {
+            let c = q.corners().map(&eye).map(|[x, y, _, near]| [w as f64 / 2.0 + f64::from(x), h as f64 / 2.0 + f64::from(y), f64::from(near)]);
+            let (light, art) = (if q.glow { 1.0 } else { shade(q) }, textures[q.texture]);
+            let [u0, v0, u1, v1] = q.uv.map(f64::from);
+            for (tri, uv) in [([0, 1, 2], [[u0, v0], [u1, v0], [u1, v1]]), ([0, 2, 3], [[u0, v0], [u1, v1], [u0, v1]])] {
+                let p = tri.map(|i| c[i]);
+                let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+                if area.abs() < 1e-3 {
+                    continue;
+                }
+                let side = |i: usize| p.iter().fold([f64::MAX, f64::MIN], |[l, h], v| [l.min(v[i]), h.max(v[i])]);
+                let ([x0, x1], [y0, y1]) = (side(0), side(1));
+                for y in y0.max(0.0) as usize..(y1.max(0.0) as usize + 1).min(h) {
+                    for x in x0.max(0.0) as usize..(x1.max(0.0) as usize + 1).min(w) {
+                        let at = [x as f64 + 0.5, y as f64 + 0.5];
+                        let part = |a: usize, b: usize| ((p[a][0] - at[0]) * (p[b][1] - at[1]) - (p[b][0] - at[0]) * (p[a][1] - at[1])) / area;
+                        let k = [part(1, 2), part(2, 0), part(0, 1)];
+                        let near = (0..3).map(|i| k[i] * p[i][2]).sum::<f64>();
+                        if k.iter().any(|k| *k < 0.0) || near <= nears[y * w + x] {
+                            continue;
+                        }
+                        let [u, v] = [0, 1].map(|j| (0..3).map(|i| k[i] * p[i][2] * uv[i][j]).sum::<f64>() / near);
+                        let [r, g, b, a] = art.at(u.clamp(u0, u1 - 0.01) as usize, v.clamp(v0, v1 - 0.01) as usize);
+                        if a > 0 {
+                            let l = light + (1.0 - light) * (1.0 - f32::from(a) / 255.0);
+                            out[y * w + x] = [(f32::from(r) * l) as u8, (f32::from(g) * l) as u8, (f32::from(b) * l) as u8, 255];
+                            nears[y * w + x] = near;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Los atajos no cambian lo que se ve, desde ningún lado.
+    #[test]
+    fn it_looks_the_same_as_the_slow_way() {
+        use crate::catalog::{self, Slot};
+        use crate::stage::{Act, Skin, Stage};
+        for (slot, id) in [(Slot::Pet, "pet-crow"), (Slot::Pet, "pet-blackdragon"), (Slot::Head, "head-kitsune"), (Slot::Body, "body-katana"), (Slot::Aura, "aura-shadow"), (Slot::Wings, "wings-angel")] {
+            let mut stage = Stage::new(&Skin::default());
+            stage.wear(slot, catalog::find(slot, id));
+            stage.run(2.0, Act::Run.at(0.0).0);
+            let (quads, art) = stage.scene();
+            let art: Vec<&Picture> = art.iter().collect();
+            assert!(quads.iter().any(|q| q.closed != 0), "{id}: nada cerrado");
+            for (yaw, pitch) in [(0.0, 0.0), (47.0, 21.0), (163.0, -34.0), (270.0, 8.0)] {
+                let view = View::around(&quads, yaw, pitch, 150.0, 150.0);
+                let (fast, slow) = (render(&quads, &art, view, [161, 158], 1).px, slow(&quads, &art, view, 161, 158));
+                let seen = slow.iter().filter(|c| c[3] > 0).count();
+                let far = fast.iter().zip(&slow).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 6)).count();
+                assert!(seen > 1500 && far * 100 < seen, "{id} a {yaw} y {pitch}: {far} distintos de {seen}");
+            }
+        }
+    }
 
     #[test]
     fn a_box_shows_the_right_faces() {
@@ -453,11 +446,9 @@ mod tests {
         let mut m = Model::new();
         m.bone("a", "root", [0.0; 3]).cube([-4.0, 0.0, -4.0], [8.0; 3], &paint);
         let sheet = m.paint(1.0, 1);
-        let moves = Moves::new(&m, &mut Names::default()).unwrap();
-        let mut quads = Vec::new();
-        mesh(&m, &sheet, &moves, &Values::default(), &|_| [[0.0; 3]; 2], 0, &mut quads);
+        let quads = faces(&m, &sheet);
         let look = |yaw: f32| {
-            let p = render(&quads, &[&sheet.frames[0]], View { yaw, pitch: 0.0, center: [0.0, 4.0, 0.0], zoom: 2.0 }, 32, 32, 1);
+            let p = render(&quads, &[&sheet.frames[0]], View { yaw, pitch: 0.0, center: [0.0, 4.0, 0.0], zoom: 2.0 }, [32, 32], 1);
             let c = p.at(16, 16);
             (c[0] > 60, c[1] > 60, c[2] > 60)
         };
@@ -475,10 +466,8 @@ mod tests {
         m.bone("a", "root", [0.0; 3]).rotates("", "", "90");
         m.bone("b", "a", [0.0; 3]).cube([0.0, 9.0, 0.0], [1.0; 3], &paint);
         let sheet = m.paint(1.0, 1);
-        let moves = Moves::new(&m, &mut Names::default()).unwrap();
-        let mut quads = Vec::new();
-        mesh(&m, &sheet, &moves, &Values::default(), &|_| [[0.0; 3]; 2], 0, &mut quads);
+        let quads = faces(&m, &sheet);
         // De estar arriba pasa a estar a un lado.
-        assert!(quads.iter().flat_map(|q| q.corners).all(|p| p[1].abs() < 1.01 && p[0].abs() > 8.9), "{:?}", quads[0].corners);
+        assert!(quads.iter().flat_map(Quad::corners).all(|p| p[1].abs() < 1.01 && p[0].abs() > 8.9), "{:?}", quads[0].corners());
     }
 }

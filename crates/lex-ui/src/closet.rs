@@ -106,8 +106,8 @@ impl<W, P> Shared<W, P> {
     }
 }
 
-/// Sesenta imágenes por segundo, sin correr más. Si cada una cuesta mucho, menos:
-/// la tercera parte del tiempo se deja para lo demás.
+/// Tantas imágenes por segundo como enseña la pantalla, sin correr más. Si cada una
+/// cuesta mucho, menos: la mitad del tiempo se deja para lo demás.
 struct Pace {
     from: Instant,
     worked: Duration,
@@ -118,7 +118,7 @@ impl Pace {
     }
     /// Segundos desde la anterior.
     fn step(&mut self) -> f32 {
-        let rest = (self.worked * 3 / 2).max(Duration::from_micros(16_600)).saturating_sub(self.from.elapsed());
+        let rest = (self.worked * 2).max(Duration::from_micros(6_900)).saturating_sub(self.from.elapsed());
         if !rest.is_zero() {
             std::thread::sleep(rest);
         }
@@ -129,6 +129,23 @@ impl Pace {
     /// La imagen ya está.
     fn done(&mut self) {
         self.worked = self.from.elapsed();
+    }
+}
+
+/// Las imágenes que ya nadie mira se vuelven a usar: pedir sitio para cada una
+/// costaría más que dibujarla.
+#[derive(Default)]
+struct Album(Vec<Arc<ColorImage>>);
+impl Album {
+    fn draw(&mut self, size: [usize; 2], paint: impl FnOnce(&mut [Color32])) -> Arc<ColorImage> {
+        self.0.retain(|i| i.resolution() == size);
+        let free = self.0.iter_mut().position(|i| Arc::get_mut(i).is_some());
+        let mut page = free.map_or_else(|| Arc::new(ColorImage::filled(size, Color32::TRANSPARENT)), |i| self.0.swap_remove(i));
+        if let Some(i) = Arc::get_mut(&mut page) {
+            paint(i.pixels_mut());
+        }
+        self.0.push(page.clone());
+        page
     }
 }
 
@@ -145,8 +162,8 @@ struct Sight {
     size: [usize; 2],
 }
 
-fn mirror(shared: &Shared<Sight, (ColorImage, Marks)>) {
-    let (mut rack, mut stage) = (Rack::default(), Stage::new(&Skin::default()));
+fn mirror(shared: &Shared<Sight, (Arc<ColorImage>, Marks)>) {
+    let (mut rack, mut stage, mut album) = (Rack::default(), Stage::new(&Skin::default()), Album::default());
     let (mut on, mut skin): ([Option<usize>; SLOTS], Option<Arc<Skin>>) = ([None; SLOTS], None);
     let (mut act, mut since, mut pace) = (Act::Still, 0.0, Pace::new());
     let mut first = true;
@@ -183,7 +200,7 @@ fn mirror(shared: &Shared<Sight, (ColorImage, Marks)>) {
         }
         let [x, y, z] = stage.center();
         let view = View { yaw: s.yaw, pitch: s.pitch, center: [x, y + s.up, z], zoom: s.zoom };
-        let done = image(&stage.draw(view, s.size[0], s.size[1], 2));
+        let done = album.draw(s.size, |out| stage.draw_to(view, s.size, 2, true, out, |[r, g, b, a]| Color32::from_rgba_premultiplied(r, g, b, a)));
         *lock(&shared.done) = Some((done, stage.marks(view)));
         pace.done();
     }
@@ -192,7 +209,7 @@ fn mirror(shared: &Shared<Sight, (ColorImage, Marks)>) {
 /// Tu personaje en 3D con lo que lleves, dibujado en otro hilo.
 #[derive(Default)]
 pub struct Doll {
-    mirror: Option<Bench<Sight, (ColorImage, Marks)>>,
+    mirror: Option<Bench<Sight, (Arc<ColorImage>, Marks)>>,
     seen: Option<TextureHandle>,
     /// Dónde quedó cada cosa en la última imagen, en píxeles desde el centro.
     pub marks: Marks,
@@ -201,6 +218,9 @@ pub struct Doll {
     pub focus: Option<Slot>,
     /// Cuánto se mira por encima de su centro, en píxeles de la skin.
     pub up: f32,
+    /// Lo que ocupa hacia los lados: crece al momento y encoge despacio, para no ir y
+    /// venir con cada aleteo.
+    wide: f32,
 }
 
 impl Doll {
@@ -217,6 +237,7 @@ impl Doll {
             let bench = self.mirror.get_or_insert_with(|| Bench::new(mirror));
             if let Some((image, marks)) = bench.ask(Sight { dress: dress.clone(), act, focus: self.focus, up: self.up, yaw, pitch, zoom: zoom * ppp, size }) {
                 refresh(ui, &mut self.seen, image);
+                self.wide = marks.wide.max(self.wide - 0.05);
                 self.marks = marks;
             }
         }
@@ -336,7 +357,7 @@ impl Default for Closet {
 }
 
 /// Cambia una textura; si mide lo mismo, sin crear otra.
-fn refresh(ui: &Ui, texture: &mut Option<TextureHandle>, image: ColorImage) {
+fn refresh(ui: &Ui, texture: &mut Option<TextureHandle>, image: Arc<ColorImage>) {
     match texture {
         Some(t) if t.resolution() == image.resolution() => t.set_partial([0, 0], image, TextureOptions::LINEAR),
         _ => *texture = Some(ui.ctx().load_texture("lex-vista", image, TextureOptions::LINEAR)),
@@ -480,7 +501,7 @@ impl Closet {
             let bench = self.peek.get_or_insert_with(|| Bench::new(peek));
             if let Some((what, image)) = bench.ask((spot, shelf.cell)) {
                 let mut texture = self.peeked.take().map(|p| p.1);
-                refresh(ui, &mut texture, image);
+                refresh(ui, &mut texture, Arc::new(image));
                 self.peeked = texture.map(|t| (what, t));
             }
         }
@@ -614,6 +635,19 @@ impl Closet {
     }
 }
 
+/// Cuánto gira al arrastrarlo: lo que tienes delante va hacia donde llevas el ratón,
+/// como si lo cogieras con la mano.
+pub(crate) fn turned(by: f32) -> f32 {
+    by * 0.55
+}
+
+/// Lo mismo hacia abajo: enseña la coronilla. Se mira desde arriba con el ángulo en
+/// negativo, y se empieza así, un poco por encima.
+const OVER: f32 = -7.0;
+fn tipped(pitch: f32, by: f32) -> f32 {
+    (pitch - by * 0.3).clamp(-65.0, 30.0)
+}
+
 /// Por dónde se mira al personaje: se arrastra para girarlo, la rueda lo acerca
 /// y con dos clics vuelve a su sitio.
 pub(crate) struct Turn {
@@ -627,7 +661,7 @@ pub(crate) struct Turn {
 
 impl Turn {
     pub fn new(yaw: f32) -> Turn {
-        Turn { yaw, pitch: 7.0, zoom: 1.0, goal: None, spin: 0.0 }
+        Turn { yaw, pitch: OVER, zoom: 1.0, goal: None, spin: 0.0 }
     }
     fn to(&mut self, yaw: f32) {
         (self.goal, self.spin) = (Some(yaw), 0.0);
@@ -637,16 +671,16 @@ impl Turn {
         if response.dragged() {
             let by = response.drag_delta();
             self.goal = None;
-            self.yaw -= by.x * 0.55;
-            self.pitch = (self.pitch + by.y * 0.3).clamp(-30.0, 65.0);
-            self.spin = self.spin * 0.7 + (-by.x * 0.55 / dt.max(1e-3)) * 0.3;
+            self.yaw += turned(by.x);
+            self.pitch = tipped(self.pitch, by.y);
+            self.spin = self.spin * 0.7 + (turned(by.x) / dt.max(1e-3)) * 0.3;
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         } else {
             self.yaw += self.spin * dt;
             self.spin *= (1.0 - dt * 4.5).max(0.0);
         }
         if response.double_clicked() {
-            (self.goal, self.pitch, self.zoom, self.spin) = (Some(home), 7.0, 1.0, 0.0);
+            (self.goal, self.pitch, self.zoom, self.spin) = (Some(home), OVER, 1.0, 0.0);
         }
         if let Some(yaw) = self.goal {
             let far = (yaw - self.yaw + 180.0).rem_euclid(360.0) - 180.0;
@@ -686,24 +720,33 @@ pub(crate) fn figure(ui: &mut Ui, kit: &mut Kit, doll: &mut Doll, turn: &mut Tur
     let scene = doll.focus.filter(|s| matches!(s, Slot::Kill | Slot::Death)).and_then(|s| catalog::of(s).get(dress.worn[s.index()]?)?.spark());
     let (far, up) = match scene {
         Some(s) => ((r.width() / s.room[0]).min(stand.height() / s.room[1]) / 16.0 / near, s.room[1] * 8.0 - 17.0),
-        None => (1.0 - (0.32 * wide.max(beside).max(around)).max(0.24 * back), 0.0),
+        // Al elegir mascota tienen que caber los dos, sea como sea de grande.
+        None if doll.focus == Some(Slot::Pet) && beside > 0.0 && doll.wide > 0.0 => (((r.width() / 2.0 - 10.0) / doll.wide / near).clamp(0.3, 1.0), 0.0),
+        None => (1.0 - (0.32 * wide.max(around)).max(0.24 * back).max(0.12 * beside), 0.0),
     };
     let slow = if kit.still { 0.0 } else { 0.3 };
     let zoom = near * turn.zoom * ui.ctx().animate_value_with_time(id.with("lejos"), far, slow);
     doll.up = ui.ctx().animate_value_with_time(id.with("arriba"), up, slow);
-    let floor = pos2(stand.center().x, stand.center().y + (17.0 + doll.up) * zoom * turn.pitch.to_radians().cos());
-    let flat = (turn.pitch.to_radians().sin().abs() * 11.0 * zoom).max(4.0);
-    let swim = kit.ease(ui, id.with("nada"), act == Act::Swim, 0.3);
-    let clip = p.with_clip_rect(r.intersect(p.clip_rect()));
-    for k in 0..5 {
-        let k = 1.0 - k as f32 * 0.16;
-        clip.add(egui::Shape::ellipse_filled(floor, vec2(11.0 * zoom, flat) * k, Color32::from_black_alpha((26.0 * (1.0 - swim)) as u8)));
-    }
     // La imagen ocupa todo el recuadro: las alas pueden salirse del sitio. Su
     // centro va donde está el personaje.
-    let lower = (r.center().y - stand.center().y) / zoom;
-    let clip = clip.with_clip_rect(r.shrink(1.0).intersect(clip.clip_rect()));
-    doll.draw(ui, &clip, kit.still, r.translate(vec2(0.0, -lower * zoom)), dress, act, turn.yaw, turn.pitch, zoom);
+    let all = r.translate(vec2(0.0, stand.center().y - r.center().y));
+    let clip = p.with_clip_rect(r.shrink(1.0).intersect(p.clip_rect()));
+    // Cada uno con su sombra, donde pisaba en la imagen anterior.
+    let flat = (turn.pitch.to_radians().sin().abs() * zoom).max(0.12 * zoom);
+    let swim = kit.ease(ui, id.with("nada"), act == Act::Swim, 0.3);
+    if doll.ready() {
+        let shade = |at: [f32; 2], wide: f32, dark: f32| {
+            for k in 0..5 {
+                let size = vec2(wide * zoom, wide * flat) * (1.0 - k as f32 * 0.16);
+                clip.add(egui::Shape::ellipse_filled(all.center() + vec2(at[0], at[1]) / ui.ctx().pixels_per_point(), size, Color32::from_black_alpha((26.0 * dark) as u8)));
+            }
+        };
+        shade(doll.marks.feet, 11.0, 1.0 - swim);
+        if let Some((at, high)) = doll.marks.friend {
+            shade(at, 8.0, (1.0 - swim) / (1.0 + high * 0.12));
+        }
+    }
+    doll.draw(ui, &clip, kit.still, all, dress, act, turn.yaw, turn.pitch, zoom);
     let p = ui.painter();
     p.rect_stroke(r, 14.0, Stroke::new(1.0, HAIR), StrokeKind::Inside);
     let foot = Rect::from_min_max(pos2(r.left() + 1.0, r.bottom() - low), r.max - vec2(1.0, 1.0));
@@ -742,4 +785,43 @@ pub(crate) fn glow(p: &egui::Painter, r: Rect, at: egui::Pos2, radius: f32, colo
         }
     }
     p.with_clip_rect(r.intersect(p.clip_rect())).add(egui::Shape::mesh(m));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Una skin gris con la nariz roja y la coronilla verde.
+    fn painted() -> Skin {
+        let mut skin = Skin::default();
+        for y in 0..16 {
+            for x in 8..16 {
+                let c = if y < 8 { [0, 255, 0, 255] } else if (11..13).contains(&x) { [255, 0, 0, 255] } else { continue };
+                skin.picture.px[y * 64 + x] = c;
+            }
+        }
+        skin
+    }
+    /// Cuántos puntos de ese color se ven y hacia dónde caen, desde el centro.
+    fn seen(yaw: f32, pitch: f32, which: usize) -> (usize, f32) {
+        let (w, h) = (240, 320);
+        let mut stage = Stage::new(&painted());
+        stage.run(0.1, Act::Still.at(0.0).0);
+        let picture = stage.draw(View { yaw, pitch, center: stage.center(), zoom: 7.0 }, w, h, 1);
+        let strong = |p: &[u8; 4]| p[3] > 200 && p[which] > 90 && (0..3).all(|i| i == which || p[i] < p[which] / 3);
+        let all: Vec<f32> = picture.px.iter().enumerate().filter(|(_, p)| strong(p)).map(|(i, _)| (i % w) as f32 - w as f32 / 2.0).collect();
+        (all.len(), all.iter().sum::<f32>() / all.len().max(1) as f32)
+    }
+
+    #[test]
+    fn it_turns_to_where_it_is_dragged() {
+        let still = seen(0.0, 0.0, 0);
+        assert!(still.0 > 50 && still.1.abs() < 3.0, "{still:?}");
+        // Hacia la derecha la cara va a la derecha; hacia la izquierda, al revés.
+        let (right, left) = (seen(turned(60.0), 0.0, 0), seen(turned(-60.0), 0.0, 0));
+        assert!(right.1 > 8.0 && left.1 < -8.0, "{right:?} {left:?}");
+        // Y hacia abajo enseña la coronilla.
+        let (down, up) = (seen(0.0, tipped(0.0, 100.0), 1), seen(0.0, tipped(0.0, -100.0), 1));
+        assert!(down.0 > 50 && up.0 == 0, "{down:?} {up:?}");
+    }
 }

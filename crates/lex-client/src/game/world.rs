@@ -14,6 +14,7 @@ use lex_cosmetics::sparks::CHEST;
 use lex_ui::hud::{MATERIALS, Piece};
 
 use super::parts::{self, Look, PLAYING, Who};
+use super::sounds;
 use super::tags::Tag;
 
 #[derive(Clone, Debug)]
@@ -857,6 +858,9 @@ impl World {
 
     /// Enseña un golpe a ese jugador.
     fn strike(&mut self, now: f64, i: usize, (pos, size): ([f32; 3], f32)) {
+        if let Some(m) = &self.me {
+            sounds::blow(now, m.pos, self.players[i].pos);
+        }
         if now - self.players[i].shown < EVERY {
             return;
         }
@@ -864,6 +868,7 @@ impl World {
         let c = &mut self.combat;
         (c.strike, c.strike_at) = (Strike { serial: c.strike.serial + 1, pos, size }, now);
         self.events.push(Event::Strike);
+        sounds::strike();
     }
 
     fn killed(&mut self, now: f64, mut pos: [f32; 3], i: usize) {
@@ -907,6 +912,9 @@ impl World {
             return;
         };
         let (eyes, look, here) = (m.eyes(), direction(m.pitch, m.yaw), m.pos);
+        if let Some(rival) = self.target() {
+            sounds::follow(here, rival.pos);
+        }
         let (still, sees_all, told, all) = (self.still(now), self.sees_all, self.sends_health, self.players.len());
         // Si se van todos a la vez no es que hayan caído: ha acabado la partida.
         let left: Vec<f64> = self.players.iter().filter_map(|p| p.gone).collect();
@@ -1049,6 +1057,7 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
                 return 0.0;
             }
             match (index(1), on, Slot::ALL.get(index(0))) {
+                (0, 2.., Some(Slot::Trail)) if super::swirls::no_trail() => 1.0,
                 (0, _, _) => on as f32,
                 (1, 2.., Some(slot)) => catalog::picture(*slot, on as usize - 2, a.get(2).copied().unwrap_or(0.0)) as f32,
                 _ => 0.0,

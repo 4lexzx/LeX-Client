@@ -400,6 +400,7 @@ fn eight_legs_end_where_they_step() {
         let Rig::Crawler(b) = pet.rig else { continue };
         let mut d = Doll::new(pet);
         d.run(4.0, You::default());
+        let mut most = (0.0f32, String::new());
         for i in 0..2700 {
             d.step(1.0 / 90.0, day(i as f32 / 90.0));
             let m = &d.p.brain;
@@ -414,9 +415,13 @@ fn eight_legs_end_where_they_step() {
                 let tip = within(at[k], [p[0] + b.fore[1] * side, p[1], p[2]]).map(|v| v / b.size);
                 let there = home.local(minus(d.p.crawl.at[j], home.o));
                 let off = super::size(minus(tip, there));
-                assert!(off < 0.8, "{} pata {j} {:?}: {off} {tip:?} {there:?}", pet.id, d.p.brain.act);
+                if off * b.size > most.0 {
+                    most = (off * b.size, format!("pata {j} {:?} {:.2}: {tip:?} {there:?}", d.p.brain.act, i as f32 / 90.0));
+                }
             }
         }
+        println!("{} {most:?}", pet.id);
+        assert!(most.0 < 0.78, "{} {most:?}", pet.id);
     }
 }
 

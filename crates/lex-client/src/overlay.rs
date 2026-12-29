@@ -54,6 +54,8 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 /// Medias en microsegundos: fotograma entero, parte de LeX, y de ella esperar a
 /// la tarjeta gráfica.
 pub static PACE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// Lo que gastó LeX en el último fotograma, en microsegundos.
+pub static LAST: AtomicU32 = AtomicU32::new(0);
 pub fn pace(which: usize, time: Duration) {
     let (old, new) = (PACE[which].load(Ordering::Relaxed), time.as_micros().min(4_000_000) as u32);
     PACE[which].store((old * 15 + new) / 16, Ordering::Relaxed);
@@ -98,10 +100,13 @@ fn draw(chain: &IDXGISwapChain) -> Option<Duration> {
     #[cfg(feature = "dev")]
     crate::dev::RENDER_THREAD.store(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Relaxed);
     let begin = Instant::now();
+    gfx::live::tick();
     pace(0, begin - o.previous);
     o.previous = begin;
     let result = o.frame(chain);
-    pace(1, begin.elapsed());
+    let spent = begin.elapsed();
+    pace(1, spent);
+    LAST.store(spent.as_micros() as u32, Ordering::Relaxed);
     if let Err(e) = result {
         o.failures += 1;
         if o.failures < 5 {

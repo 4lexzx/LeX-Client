@@ -962,6 +962,7 @@ dependencies = [
  "lex-core",
  "lex-cosmetics",
  "lex-pack",
+ "lex-sound",
  "lex-ui",
  "memchr",
  "png",
@@ -1012,6 +1013,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lex-sound"
+version = "0.8.1"
+
+[[package]]
 name = "lex-ui"
 version = "0.8.1"
 dependencies = [
@@ -1019,6 +1024,7 @@ dependencies = [
  "lex-core",
  "lex-cosmetics",
  "lex-pack",
+ "lex-sound",
  "png",
 ]
 

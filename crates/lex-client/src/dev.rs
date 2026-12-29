@@ -70,6 +70,32 @@ pub fn wishes() -> Vec<String> {
     std::mem::take(&mut *WISHES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Lo que ha tardado cada fotograma mientras se mide, cuánto era de LeX y lo último que
+/// había pasado.
+pub static PACED: Mutex<Option<Vec<(f64, f32, f32, &'static str, f32)>>> = Mutex::new(None);
+pub fn paced(at: f64, took: f32, lex: f32, after: (&'static str, f32)) {
+    if let Some(all) = PACED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        all.push((at, took, lex, after.0, after.1));
+    }
+}
+/// La media, los lentos y los tirones de lo medido.
+fn pace_report(all: &[(f64, f32, f32, &'static str, f32)]) -> String {
+    if all.len() < 10 {
+        return "sin fotogramas".into();
+    }
+    let sorted = |k: fn(&(f64, f32, f32, &'static str, f32)) -> f32| {
+        let mut v: Vec<f32> = all.iter().map(k).collect();
+        v.sort_by(f32::total_cmp);
+        v
+    };
+    let (took, lex) = (sorted(|a| a.1), sorted(|a| a.2));
+    let at = |v: &[f32], k: f32| v[((v.len() - 1) as f32 * k) as usize] * 1000.0;
+    let mean = took.iter().sum::<f32>() / took.len() as f32;
+    let show = |v: &[f32]| format!("mitad {:.2}, 95 % {:.2}, 99 % {:.2}, peor {:.2}", at(v, 0.5), at(v, 0.95), at(v, 0.99), at(v, 1.0));
+    let bad: Vec<String> = all.iter().filter(|a| a.1 > (mean * 2.5).max(0.02)).map(|a| format!("  a los {:.2} s: {:.1} ms (LeX {:.2}), {:.2} s tras {}", a.0 - all[0].0, a.1 * 1000.0, a.2 * 1000.0, a.4, a.3)).collect();
+    format!("{} fotogramas, {:.1} FPS\nfotograma (ms): {}\nLeX (ms): {}\ntirones: {}\n{}", all.len(), 1.0 / mean, show(&took), show(&lex), bad.len(), bad[..bad.len().min(40)].join("\n"))
+}
+
 pub fn start(dir: &Path) {
     let dir = dir.join("dev");
     let _ = std::fs::create_dir_all(&dir);
@@ -236,7 +262,21 @@ fn run(line: &str, dir: &Path) -> String {
         }
         "manos" => return format!("{:?}", crate::game::hands::held()),
         "efectos" => return format!("{:?}", crate::game::effects::now()),
+        "sonidos" => return std::mem::take(&mut *crate::game::sounds::HEARD.lock().unwrap_or_else(|e| e.into_inner())).join("\n") + &format!("\nel último de LeX tardó {:?}", lex_sound::lag()),
         "ritmo" => return format!("fotograma, LeX, espera (us): {:?}", crate::overlay::PACE),
+        // Apunta cada fotograma: tirones empezar | tirones (acaba y cuenta) | tirones <ms>
+        "tirones" => {
+            let set = |v| std::mem::replace(&mut *PACED.lock().unwrap_or_else(|e| e.into_inner()), v);
+            if rest.first() == Some(&"empezar") {
+                set(Some(Vec::new()));
+            } else {
+                if number(0) > 0.0 {
+                    set(Some(Vec::new()));
+                    std::thread::sleep(Duration::from_millis(number(0) as u64));
+                }
+                return pace_report(&set(None).unwrap_or_default());
+            }
+        }
         "obligar" => crate::game::packs::PRETEND_FORCED.store(rest.first() == Some(&"si"), Ordering::Relaxed),
         "paquetes" => return format!("{:?}\ndebajo: {:?}", crate::game::packs::status(), crate::game::packs::below()),
         "crudos" => return format!("{:?}", RAW.lock().unwrap_or_else(|e| e.into_inner())),

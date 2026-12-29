@@ -1062,7 +1062,7 @@ pub(super) fn caped(b: &Beast, m: &Brain) -> Pose {
     out
 }
 
-// --- el tirano: dos patas grandes, dos bracitos, alas y una cola de contrapeso ---
+// --- el tirano: dos patas grandes, dos bracitos y una cola de contrapeso ---
 
 pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
     let (t, c) = (m.since, m.clock);
@@ -1136,19 +1136,16 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
         d.tail = Sway { side: 18.0, wind: 74.0 + (c * 0.41).sin() * 24.0, wave: 6.0, beat: m.wag, late: 0.8, ripple: 3.0, ..Default::default() };
     };
 
-    // Lleva las alas a medio abrir, y más al correr para no caerse.
-    let half = if matches!(m.act, Act::Sit | Act::Lie | Act::Sleep) { 0.1 } else { 0.42 } + breath * 0.03;
-    let mut show = half + run * (0.12 + 0.08 * (twice + 0.9).sin());
     let mut star = [0.0; 3];
     match m.act {
         _ if m.air || m.on_the_move() => {
             see(&mut d, 1.0);
             star = blast(&mut d, m);
-            show = show.max(d.shout(m)).max(star[0] * 0.8);
+            d.shout(m);
         }
         Act::Star if m.doing(Star::Blaze) => {
-            // Coge aire con las alas en alto y una pata en vilo; la clava y suelta el
-            // chorro, de lado a lado.
+            // Coge aire con una pata en vilo; la clava y suelta el chorro, de lado a
+            // lado.
             let pull = during(t, 0.0, 0.92, 0.3);
             let on = during(t, 0.86, m.long - 0.2, 0.16);
             let hit = ease(0.82, 0.88, t) * (1.0 - ease(0.88, 1.6, t));
@@ -1163,7 +1160,6 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.loose[0] = Some([10.0 - 26.0 * grab, -70.0 - 18.0 * grab + kick * 3.0, -60.0]);
             d.loose[1] = Some([14.0 - 26.0 * grab, -66.0 - 18.0 * grab - kick * 3.0, -56.0]);
             d.tail = Sway { lift: 14.0 * on - 12.0 * pull, wave: 8.0 + 8.0 * on, beat: t * 7.0, late: 0.6, ripple: 5.0, ..d.tail };
-            show = show.max(pull).max(on * 0.86);
         }
         Act::Star if m.doing(Star::Venom) => {
             // Se echa atrás, escupe con todo el cuerpo y se relame viendo cómo quema.
@@ -1179,7 +1175,6 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.neck[0] += 9.0 * smug;
             d.jaw = d.jaw.max((9.0 + 9.0 * (t * 9.0).sin()) * smug);
             d.tail = Sway { lift: 15.0 * hit - 9.0 * pull, wave: 10.0, beat: t * 6.0, late: 0.6, ripple: 5.0, ..d.tail };
-            show = show.max(0.6 * pull).max(0.95 * hit);
         }
         Act::Sit | Act::Lie => {
             lie(&mut d);
@@ -1213,7 +1208,6 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.loose[0] = Some([10.0 - 26.0 * grab, -70.0 - 18.0 * grab + shake * 3.0, -60.0]);
             d.loose[1] = Some([14.0 - 26.0 * grab, -66.0 - 18.0 * grab - shake * 3.0, -56.0]);
             d.tail = Sway { lift: 16.0 * on - 12.0 * pull, wave: 8.0 + 10.0 * on, beat: t * 8.0, late: 0.6, ripple: 5.0, ..d.tail };
-            show = grab;
             if m.act == Act::Fire {
                 d.fire = during(t, 0.5, m.long - 0.15, 0.14);
                 d.neck[1] += 23.0 * ((t - 0.5) * 3.2).sin() * on;
@@ -1232,7 +1226,6 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.head[0] += 12.0 * up - 6.0 * hit;
             d.jaw = 30.0 * hit + 4.0;
             d.tail.lift -= 18.0 * hit;
-            show = 0.5 * up + 0.85 * hit;
         }
         Act::Sniff => {
             let on = during(t, 0.0, m.long, 0.5);
@@ -1267,7 +1260,6 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.jaw = 34.0 * during(t, 0.7, 1.9, 0.4);
             d.lids = d.lids.max(on * 0.7);
             d.tail.lift = 10.0 * on;
-            show = on;
         }
         Act::Shake => {
             let on = during(t, 0.0, m.long, 0.22);
@@ -1278,7 +1270,6 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.head[2] -= 24.0 * (w - 1.0).sin() * on;
             d.tail = Sway { wave: 14.0 * on + 3.0, beat: w - 1.4, late: 0.55, ..d.tail };
             d.lids = d.lids.max(on);
-            show = 0.45 * on;
         }
         Act::Pounce => {
             // Agazapado, salta y muerde.
@@ -1291,7 +1282,6 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.jaw = 40.0 * during(t, 0.82, 1.22, 0.12);
             d.head[1] += 22.0 * (t * 24.0).sin() * during(t, 1.2, m.long, 0.12);
             d.tail = Sway { wave: 6.0 + 9.0 * low, beat: t * 8.0, late: 0.6, lift: 14.0 * low, ..d.tail };
-            show = during(t, 0.78, 1.5, 0.12);
         }
         Act::Chase => {
             let on = during(t, 0.0, m.long, 0.4);
@@ -1307,52 +1297,40 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
             d.neck[0] -= 20.0;
             d.jaw = 26.0 + (t * 20.0).sin() * 8.0;
             d.tail = Sway { wave: 15.0, beat: t * 13.0, late: 0.55, lift: 18.0, ..d.tail };
-            show = 1.0;
-        }
-        Act::Flutter => {
-            see(&mut d, 0.6);
-            d.y += 0.5;
-            show = during(t, 0.0, m.long, 0.25);
         }
         _ => see(&mut d, 1.0),
     }
 
-    if fly > 0.01 {
-        let hover = 1.0 - ease(1.4, 5.0, v);
-        let mut up = alive(b, m, 1.0, 0.0);
-        let beat = m.flap * TAU;
-        up.y = -beat.cos() * 1.3;
-        up.pitch = (-38.0 * hover - 2.0 - m.climb * 3.6 - m.lean[0].x * 0.35).clamp(-58.0, 34.0) + beat.sin() * 3.5;
-        up.roll = (-m.spin * 0.12 - m.lean[1].x * 0.7).clamp(-36.0, 36.0) + (c * 1.0).sin() * 2.0;
-        up.rear = [6.0 * hover + (beat - 0.5).sin() * 4.0, -lead * 0.4 + (c * 1.2).sin() * 3.0];
-        up.neck = [-(beat - 0.3).sin() * 4.0, (c * 0.9).sin() * 6.0 * hover];
-        up.arch = 4.0 * hover + (beat - 0.9).sin() * 4.0;
-        look(&mut up, m, 0.9, 0.0);
-        let shot = blast(&mut up, m);
-        up.shout(m);
-        let sway = (m.lean[0].x * 1.6).clamp(-24.0, 24.0);
-        let back = |k: f32| {
-            let own = sway + (c * 2.0 + k).sin() * 8.0 + (beat - 0.8).sin() * 5.0;
-            [-10.0 * hover + 26.0 * (1.0 - hover) + own, 46.0 + 24.0 * (1.0 - hover) + own * 1.2, 6.0 + 44.0 * (1.0 - hover) + own * 1.4]
-        };
-        up.loose = [arm(0.0, (c * 2.4).sin()), arm(2.4, (c * 2.4 + 1.0).sin()), Some(back(0.0)), Some(back(2.2))];
-        up.tail = Sway { lift: -up.pitch * 0.55 - 8.0, wave: 8.5, beat: m.wag, late: 0.66, ripple: 6.0, ..Default::default() };
-        if m.act == Act::Loop {
-            up.pitch -= 360.0 * ease(0.0, 1.0, m.part());
-        }
-        let (ground, air) = (b.landed(&d, m), b.finish(&up, m));
-        let mut out: Pose = std::array::from_fn(|i| ground[i] + (air[i] - ground[i]) * fly);
-        let show = show.max(half) * (1.0 - fly);
-        out[WING..WING + 8].copy_from_slice(&wings(m, fly, show, m.flap));
-        out[OPEN] = fly.max(show);
-        out[FIRE] = ground[FIRE].max(air[FIRE]);
-        out[STAR..STAR + 3].copy_from_slice(&shot);
-        return out;
-    }
-    let show = show.max(half).clamp(0.0, 1.0);
-    (d.wing, d.open) = (wings(m, 0.0, show, m.flap), show);
     let mut out = b.landed(&d, m);
     out[STAR..STAR + 3].copy_from_slice(&star);
+    if fly < 0.01 {
+        return out;
+    }
+    // Contigo por el aire o por el agua: tumbado, pataleando y con la cola de timón.
+    let kick = c * 9.0;
+    let mut up = alive(b, m, 1.0, 0.0);
+    up.y = (kick * 2.0).sin() * 0.4 + (c * 1.7).sin() * 0.4;
+    up.pitch = (4.0 - m.climb * 3.6 - m.lean[0].x * 0.35).clamp(-40.0, 36.0) + (kick * 2.0 + 0.8).sin() * 2.0;
+    up.roll = (-m.spin * 0.1 - m.lean[1].x * 0.6).clamp(-32.0, 32.0) + kick.cos() * 3.5;
+    up.yaw = kick.sin() * 4.0;
+    up.neck = [-12.0 + (kick * 2.0 - 0.4).sin() * 2.5, (c * 0.9).sin() * 6.0];
+    up.arch = 5.0 + (kick * 2.0 - 0.9).sin() * 2.0;
+    look(&mut up, m, 0.9, 0.0);
+    let shot = blast(&mut up, m);
+    up.shout(m);
+    let back = |k: f32| {
+        let (sin, cos) = (kick + k).sin_cos();
+        [8.0 + sin * 34.0, 58.0 - cos * 30.0, 22.0 + (kick + k - 0.7).sin() * 22.0]
+    };
+    up.loose = [arm(0.0, (kick + 0.4).sin()), arm(2.4, (kick + 1.9).sin()), Some(back(0.0)), Some(back(PI))];
+    up.tail = Sway { lift: -up.pitch * 0.5 + 4.0, side: -kick.sin() * 9.0, wave: 9.0, beat: m.wag, late: 0.66, ripple: 5.0, ..Default::default() };
+    let air = b.finish(&up, m);
+    let fire = out[FIRE].max(air[FIRE]);
+    for i in 0..COUNT {
+        out[i] += (air[i] - out[i]) * fly;
+    }
+    out[FIRE] = fire;
+    out[STAR..STAR + 3].copy_from_slice(&shot);
     out
 }
 
@@ -1748,7 +1726,9 @@ impl Feet {
         let all = b.fore[0] + b.fore[1];
         let reach = all * 0.63;
         let pace = (v / 5.6).clamp(0.0, 1.4);
-        let ahead = times([m.vel[0], 0.0, m.vel[2]], px * 0.055);
+        // Cuanto más pequeña, más deprisa mueve las patas para ir igual de rápido.
+        let quick = (px / 17.4).max(1.0);
+        let ahead = times([m.vel[0], 0.0, m.vel[2]], px * 0.055 / quick);
         let away = m.leap.x.max(m.fly.x).clamp(0.0, 1.0);
         let wide = 1.6 + pace * 4.6;
         for i in 0..8 {
@@ -1778,7 +1758,7 @@ impl Feet {
                 self.at[i] = std::array::from_fn(|n| self.at[i][n] + (to[n] - self.at[i][n]) * free);
                 self.step[i] = 0.0;
             } else if self.step[i] > 0.0 {
-                self.step[i] += dt / (0.15 - pace * 0.055).max(0.075);
+                self.step[i] += dt * quick / (0.15 - pace * 0.055).max(0.075);
                 let u = self.step[i].min(1.0);
                 let lift = (u * PI).sin().powi(2) * (2.4 + pace * 1.5);
                 self.at[i] = std::array::from_fn(|n| self.from[i][n] + (to[n] - self.from[i][n]) * ease(0.0, 1.0, u) + if n == 1 { lift } else { 0.0 });

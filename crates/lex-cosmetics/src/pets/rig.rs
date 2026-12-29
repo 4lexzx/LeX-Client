@@ -172,7 +172,7 @@ pub const PLAIN: Beast = Beast {
 #[derive(Clone, Copy, Debug)]
 pub enum Rig {
     Beast(Beast),
-    /// Dos patas grandes, dos bracitos y alas.
+    /// Dos patas grandes y dos bracitos.
     Rex(Beast),
     /// Dragón de dos patas: siempre erguido en el aire.
     Wyvern(Beast),
@@ -640,8 +640,8 @@ impl Puppet {
                 // Posado en tu cabeza, la cadena cruza hasta el borde y cae por un
                 // lado, junto a la oreja.
                 let seat = if o[SEAT] > 0.03 { o[SEAT] } else { 0.0 };
-                let ledge = self.brain.perched.then(|| [self.brain.at[1] * PIXELS / b.size + 0.35, 2.7]);
-                cord = Cord { pull: [5.6, 4.6], damp: 0.2, weight: 0.0, jerk: 0.05, drag: 0.1, bend: 56.0, thick: [0.5, 2.4], loose: Some(4.7 * seat), ledge, you: 0.0, ..cord };
+                let ledge = self.brain.perched.then(|| [self.brain.at[1] * PIXELS / b.size + 0.35, 1.94 / b.size]);
+                cord = Cord { pull: [5.6, 4.6], damp: 0.2, weight: 0.0, jerk: 0.05, drag: 0.1, bend: 56.0, thick: [0.5, 2.4], loose: Some(3.4 / b.size * seat), ledge, you: 0.0, ..cord };
             }
             Rig::Reaper(_) => {
                 (n, hangs) = (LINKS / 2, true);
