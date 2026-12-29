@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::{ColorImage, Context, TextureOptions};
-use lex_pack::{Game, Image, icons};
+use lex_pack::{Game, Image, build, icons};
 use lex_ui::kit::Kit;
 
 use crate::game::packs::parse_uuid;
@@ -27,10 +27,13 @@ pub struct Icons {
 fn load(game: &Game) -> (Images, Plain) {
     let layers = game.current().map(|h| game.active(&h)).unwrap_or_default();
     let vanilla = game.vanilla();
-    let all = icons::all(&icons::Source::new(&layers, &vanilla));
+    let source = icons::Source::new(&layers, &vanilla);
+    let all = icons::all(&source);
     info!("iconos: {} con {} paquetes puestos", all.len(), layers.len());
     let own = layers.iter().find(|l| parse_uuid(&l.id) == Some(lex_core::PACK_ID));
-    let plain = ["textures/ui/cross_hair.png", "textures/misc/enchanted_item_glint.png", "textures/misc/enchanted_actor_glint.png"].map(|path| own.and_then(|l| l.read(path)).and_then(|b| Image::decode(&b)));
+    // Si el de LeX no está en la lista, las de los tuyos: al apagar un módulo
+    // siempre hay con qué volver a pintarlas.
+    let plain = build::LIVE.map(|one| own.and_then(|l| l.read(&format!("{}.png", one.0))).and_then(|b| Image::decode(&b)).or_else(|| build::plain(&source, one)));
     (all.into_iter().map(|(name, i)| (name, ColorImage::from_rgba_unmultiplied([i.w, i.h], i.px.as_flattened()))).collect(), plain)
 }
 

@@ -73,8 +73,11 @@ mod tests {
     fn the_glint_takes_your_color_and_keeps_its_shape() {
         let mut c = Config::default();
         let plain = Image { w: 2, h: 1, px: vec![[100, 40, 160, 255], [0, 0, 0, 255]] };
-        assert_eq!(glint(&plain, c.module("Brillo de encantamiento")), plain);
+        // De fábrica se nota que está encendido.
+        assert_ne!(glint(&plain, c.module("Brillo de encantamiento")), plain);
         let m = c.module_mut("Brillo de encantamiento");
+        m.set("Color propio", Value::Bool(false));
+        assert_eq!(glint(&plain, m), plain);
         m.set("Color propio", Value::Bool(true));
         m.set("Color", Value::Color(Color::rgb(255, 0, 0)));
         assert_eq!(glint(&plain, m).px, [[160, 0, 0, 255], [0, 0, 0, 255]]);

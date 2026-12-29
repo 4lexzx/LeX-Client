@@ -86,7 +86,7 @@ impl Config {
         c.theme.chat_room = theme["chat_room"].as_bool().unwrap_or(false);
         if let Some(list) = gui["favorites"].as_array() {
             for m in &mut c.modules {
-                m.favorite = list.iter().any(|f| f.as_str() == Some(m.id));
+                m.favorite = list.iter().filter_map(Json::as_str).any(|f| f == m.id || former(m.id) == Some(f));
             }
         }
         if let Some(p) = raw["perfil"].as_str() {
@@ -100,7 +100,10 @@ impl Config {
     /// él se quedan como están.
     fn apply(&mut self, raw: &Json) {
         for m in &mut self.modules {
-            let j = &raw["modules"][m.id];
+            let mut j = &raw["modules"][m.id];
+            if j.is_null() && let Some(old) = former(m.id) {
+                j = &raw["modules"][old];
+            }
             if !j.is_object() {
                 continue;
             }
@@ -194,6 +197,11 @@ impl Config {
     fn profile_json(&self) -> Json {
         json!({ "modules": self.modules.iter().map(|m| (m.id.to_string(), module_json(m, &Json::Null))).collect::<Map<_, _>>() })
     }
+}
+
+/// Cómo se llamaba antes un módulo, para no perder lo que tuviera guardado.
+fn former(id: &str) -> Option<&'static str> {
+    (id == "Sin mareos").then_some("Visión clara")
 }
 
 fn module_json(m: &Module, old: &Json) -> Json {
@@ -303,6 +311,19 @@ mod tests {
         assert_eq!(c.module("Crosshair").extra["grid"], "0110");
         // Lo que no estaba en el archivo queda de fábrica.
         assert!(c.module("FPS").enabled);
+    }
+
+    /// «Visión clara» era el nombre de lo que ahora es «Sin mareos».
+    #[test]
+    fn a_module_with_a_new_name_keeps_what_was_saved() {
+        let old = json!({ "clickgui": { "favorites": ["Visión clara"] }, "modules": { "Visión clara": { "enabled": true }, "Brillo total": { "enabled": false } } });
+        let mut c = Config::from_json(old);
+        let now = c.module("Sin mareos");
+        assert!(now.enabled && now.favorite);
+        assert_eq!((c.module("Brillo total").label, c.module("Brillo total").enabled, c.module("Brillo total").favorite), ("Visión clara", false, false));
+        // Y en adelante manda el nombre nuevo.
+        c.module_mut("Sin mareos").enabled = false;
+        assert!(!Config::from_json(c.to_json()).module("Sin mareos").enabled);
     }
 
     #[test]

@@ -662,6 +662,7 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
         channel::LOCAL => {
             // Es tu jugador, y estamos en el hilo del juego que lo prepara.
             unsafe { super::hands::see(actor) };
+            super::effects::see(actor);
             super::crowd::me(actor);
             with(|w| w.local(crate::now(), a));
             0.0

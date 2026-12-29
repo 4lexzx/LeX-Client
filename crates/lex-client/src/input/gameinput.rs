@@ -142,6 +142,8 @@ pub fn hold(code: u8, on: bool) {
     held.retain(|k| k.0 != code);
     if on {
         held.push((code, scan));
+        // De verdad llegaría también a la ventana.
+        super::window::typed(code.into(), !menu_open());
     }
     HELD_ANY.store(!held.is_empty(), Ordering::Release);
 }

@@ -58,17 +58,18 @@ Si el servidor envía la vida de los jugadores, se enseña esa. Si no la envía,
 
 ## Ajustes del juego
 
-Zoom, campo de visión, brillo y optimizador cambian las opciones del propio Minecraft. Al apagar el módulo vuelve tu valor, y «Quitar LeX» lo deja todo como estaba.
+Zoom, campo de visión, visión clara y optimizador cambian las opciones del propio Minecraft. Al apagar el módulo vuelve en el momento tu valor o, si ya lo tenías igual, el que trae el juego. «Quitar LeX» lo deja todo como estaba.
 Para hacerte una skin en Minecraft, el launcher cambia el archivo de tu skin personalizada y guarda una copia de la que tenías.
 
 ## Límites conocidos
 
 - La mira y el color del encantamiento necesitan Direct3D 12.
 - LeX busca lo que necesita dentro del juego por su forma. Si una versión nueva de Minecraft lo cambia, esa función se apaga y el juego sigue igual.
+- Si el juego se cierra de golpe al usar una de las funciones más delicadas, LeX la deja apagada hasta la versión siguiente y lo dice en Ajustes.
 
 ## Privacidad
 
-Las teclas solo se leen con el juego delante y nunca se guardan. No hay telemetría.
+Solo cuentan las teclas que recibe la ventana del juego, y nunca se guardan. No hay telemetría.
 Con la lista de jugadores activa, LeX anuncia en tu red local (UDP 19190) un resumen del XUID, nunca el nombre, para que otros LeX te pongan el logo.
 
 ## Licencias

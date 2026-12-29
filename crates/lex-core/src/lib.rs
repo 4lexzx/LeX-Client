@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod channel;
 pub mod config;
 pub mod keys;
+pub mod effects;
 pub mod module;
 pub mod value;
 

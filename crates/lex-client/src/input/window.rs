@@ -21,6 +21,17 @@ static CLICKS: Mutex<Vec<(bool, f64)>> = Mutex::new(Vec::new());
 /// Tecla que se está asignando a un módulo: la próxima pulsación va aquí.
 static LAST_KEY: AtomicU32 = AtomicU32::new(0);
 
+/// Mensaje a la ventana del juego: avisar de las opciones cambiadas en su hilo,
+/// que es el principal, y entre un fotograma y otro.
+const WM_LEX_OPTIONS: u32 = WM_APP + 0x2C59;
+
+pub fn call_announce() {
+    let to = window();
+    if !to.is_invalid() {
+        _ = unsafe { PostMessageW(Some(to), WM_LEX_OPTIONS, WPARAM(0), LPARAM(0)) };
+    }
+}
+
 pub fn window() -> HWND {
     HWND(WINDOW.load(Ordering::Acquire) as *mut _)
 }
@@ -34,11 +45,35 @@ pub fn push(e: Event) {
         all.push(e);
     }
 }
-/// Teclas pulsadas en la partida desde la última vez, tal como le llegan al
-/// juego.
-static TYPED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-pub fn take_typed() -> Vec<u8> {
+/// Una tecla, o un botón de más del ratón, que ha recibido la ventana del juego.
+#[derive(Clone, Copy)]
+pub struct Typed {
+    pub key: u8,
+    /// La ha visto también el juego: no estaba el menú de LeX delante.
+    pub game: bool,
+}
+/// Las pulsadas desde la última vez.
+static TYPED: Mutex<Vec<Typed>> = Mutex::new(Vec::new());
+pub fn take_typed() -> Vec<Typed> {
     std::mem::take(&mut *TYPED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+pub fn typed(key: u32, game: bool) {
+    let mut all = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() < 64 {
+        all.push(Typed { key: key as u8, game });
+    }
+}
+/// Mayús, Ctrl y Alt cuentan como la de su lado y como la de cualquiera.
+fn typed_with_side(key: u32, l: LPARAM, game: bool) {
+    let side = exact(key, l);
+    typed(key, game);
+    if side != key {
+        typed(side, game);
+    }
+}
+/// El código del botón lateral de un mensaje.
+fn side_button(w: WPARAM) -> u32 {
+    u32::from(VK_XBUTTON1.0) + ((w.0 >> 16 & 3) as u32).saturating_sub(1)
 }
 pub fn take_clicks() -> Vec<(bool, f64)> {
     std::mem::take(&mut *CLICKS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -140,11 +175,15 @@ fn menu_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> bool {
         WM_RBUTTONUP => button(PointerButton::Secondary, false),
         WM_MBUTTONDOWN => {
             LAST_KEY.store(VK_MBUTTON.0.into(), Ordering::Relaxed);
+            typed(VK_MBUTTON.0.into(), false);
             button(PointerButton::Middle, true);
         }
         WM_MBUTTONUP => button(PointerButton::Middle, false),
         // Los botones laterales también sirven de atajo.
-        WM_XBUTTONDOWN => LAST_KEY.store(u32::from(VK_XBUTTON1.0) + (w.0 >> 16 & 3) as u32 - 1, Ordering::Relaxed),
+        WM_XBUTTONDOWN => {
+            LAST_KEY.store(side_button(w), Ordering::Relaxed);
+            typed(side_button(w), false);
+        }
         WM_XBUTTONUP => {}
         WM_MOUSEWHEEL => push(Event::MouseWheel { unit: MouseWheelUnit::Line, delta: Vec2::new(0.0, f32::from((w.0 >> 16) as i16) / 120.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: modifiers() }),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -155,6 +194,7 @@ fn menu_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> bool {
             }
             if l.0 & (1 << 30) == 0 {
                 LAST_KEY.store(exact(key, l), Ordering::Relaxed);
+                typed_with_side(key, l, false);
             }
             let m = modifiers();
             if m.ctrl && !m.alt {
@@ -186,6 +226,10 @@ unsafe extern "system" fn proc(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             crate::log::guard("cursor", || cursor::apply(w.0 != 0));
             return LRESULT(0);
         }
+        if message == WM_LEX_OPTIONS {
+            crate::log::guard("opciones", crate::game::options::announce);
+            return LRESULT(0);
+        }
         // En las pruebas de fondo el juego no se entera de que pierde el foco.
         #[cfg(feature = "dev")]
         if cursor::BACKGROUND.load(Ordering::Relaxed) && crate::active() && (message == WM_KILLFOCUS || (matches!(message, WM_ACTIVATE | WM_ACTIVATEAPP) && w.0 & 0xFFFF == 0)) {
@@ -211,12 +255,10 @@ unsafe extern "system" fn proc(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => click(false),
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => click(true),
             // Sin contar las repeticiones de mantenerla.
-            WM_KEYDOWN | WM_SYSKEYDOWN if l.0 & (1 << 30) == 0 => {
-                let mut all = TYPED.lock().unwrap_or_else(|e| e.into_inner());
-                if all.len() < 64 {
-                    all.push(w.0 as u8);
-                }
-            }
+            WM_KEYDOWN | WM_SYSKEYDOWN if l.0 & (1 << 30) == 0 => typed_with_side(w.0 as u32, l, true),
+            WM_CLOSE | WM_DESTROY | WM_ENDSESSION => crate::careful::leave(),
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => typed(VK_MBUTTON.0.into(), true),
+            WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => typed(side_button(w), true),
             _ => {}
         }
         if message == WM_KEYDOWN && super::gameinput::is_muted(w.0 as u32) {

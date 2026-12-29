@@ -4,11 +4,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use lex_core::module::Tweak;
 use lex_core::{Config, GameKeys};
 use windows::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass};
 
 use crate::game::crowd;
 use crate::game::options::{self, Keeper};
+use crate::info;
 use crate::input::{Input, gameinput};
 
 const FOV: &str = "gfx_field_of_view";
@@ -79,8 +81,31 @@ impl Zoom {
     }
 }
 
+/// A dónde vuelve una opción al apagar su módulo: a como la tenías o, si ya la
+/// tenías como la pone el módulo, a como viene en el juego. Apagarlo siempre se
+/// tiene que notar.
+fn back(tag: &str, own: f32, now: f32) -> f32 {
+    if !options::alike(tag, own, now) {
+        return own;
+    }
+    // El contorno clásico es el que ya viene puesto: apagarlo es ver el otro.
+    if tag == "gfx_classic_box_selection" { 0.0 } else { options::factory(tag).unwrap_or(own) }
+}
+
+/// Lo que hace un módulo ya está puesto en el juego, y no porque venga así.
+fn already(tweaks: &[Tweak], get: impl Fn(&str) -> Option<f32>, factory: impl Fn(&str) -> Option<f32>) -> bool {
+    let same = |t: &Tweak, from: &dyn Fn(&str) -> Option<f32>| match *t {
+        Tweak::Fixed(tag, v) => from(tag).map(|now| now == v),
+        _ => None,
+    };
+    tweaks.iter().all(|t| same(t, &get) == Some(true)) && tweaks.iter().any(|t| same(t, &factory) == Some(false))
+}
+
 pub struct Tweaks {
     keeper: Keeper,
+    /// Veces que se ha repasado, y si ya se miró qué venía puesto.
+    rounds: u32,
+    adopted: bool,
     dir: PathBuf,
     next: f64,
     zoom: Zoom,
@@ -91,7 +116,7 @@ pub struct Tweaks {
 
 impl Tweaks {
     pub fn new(dir: PathBuf) -> Tweaks {
-        Tweaks { keeper: Keeper::load(&dir), dir, next: 0.0, zoom: Zoom::default(), looking: None, boosted: false }
+        Tweaks { keeper: Keeper::load(&dir), rounds: 0, adopted: false, dir, next: 0.0, zoom: Zoom::default(), looking: None, boosted: false }
     }
 
     pub fn tick(&mut self, config: &Config, keys: &GameKeys, input: &Input, playing: bool, now: f64, dt: f32) {
@@ -107,9 +132,26 @@ impl Tweaks {
         crowd::enable(faster.enabled && faster.on("Multitudes ligeras"));
         if options::ready() {
             let wanted: HashMap<&str, f32> = config.modules.iter().filter(|m| m.enabled).flat_map(|m| m.wants()).collect();
-            self.keeper.apply(&wanted, options::get, options::set);
+            self.keeper.apply(&wanted, options::get, options::change, back);
             self.keeper.save(&self.dir);
+            self.rounds += 1;
         }
+    }
+
+    /// Lo que ya tenías puesto en el juego sale encendido en el menú: lo que se
+    /// lee es lo que hay, y así también se puede apagar.
+    pub fn adopt(&mut self, config: &mut Config) -> bool {
+        if self.adopted || self.rounds == 0 {
+            return false;
+        }
+        self.adopted = true;
+        let mut any = false;
+        for m in config.modules.iter_mut().filter(|m| !m.enabled && already(m.tweaks, options::get, options::factory)) {
+            info!("«{}» ya estaba puesto en el juego", m.label);
+            m.enabled = true;
+            any = true;
+        }
+        any
     }
 
     /// Los cambios se aplican ya, sin esperar al siguiente repaso.
@@ -176,7 +218,7 @@ impl Tweaks {
         gameinput::capture_wheel(false);
         gameinput::set_sensitivity(1.0);
         self.boost(false);
-        self.keeper.apply(&HashMap::new(), options::get, options::set);
+        self.keeper.apply(&HashMap::new(), options::get, options::change, |_, own, _| own);
         self.keeper.save(&self.dir);
         options::restore_ranges();
     }
@@ -185,6 +227,20 @@ impl Tweaks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lo que ya tenía quitado el jugador sale encendido, pero no lo que viene
+    /// así de fábrica ni lo que está a medias.
+    #[test]
+    fn what_the_player_already_had_shows_as_on() {
+        let now = |tag: &str| Some(if tag == "a" { 1.0 } else { 0.0 });
+        let factory = |tag: &str| Some(if tag == "c" { 1.0 } else { 0.0 });
+        assert!(already(&[Tweak::Fixed("a", 1.0)], now, factory));
+        assert!(already(&[Tweak::Fixed("a", 1.0), Tweak::Fixed("b", 0.0)], now, factory));
+        assert!(!already(&[Tweak::Fixed("b", 0.0)], now, factory));
+        assert!(!already(&[Tweak::Fixed("a", 1.0), Tweak::Fixed("b", 1.0)], now, factory));
+        assert!(!already(&[Tweak::From("a", "Ajuste", 1.0)], now, factory));
+        assert!(!already(&[], now, factory) && !already(&[Tweak::Fixed("a", 1.0)], |_| None, factory));
+    }
 
     #[test]
     fn zooming_makes_things_that_much_bigger() {

@@ -142,25 +142,27 @@ pub fn model() -> Model {
     m
 }
 
-/// Lo que valen al principio.
+/// Lo que valen al principio. `lex_tela` dice si es de tela; con 0 es de una
+/// pieza, como la del juego.
 pub fn start() -> Vec<String> {
-    std::iter::once("variable.lex_cx = 5;".to_string()).chain((0..STRIPS).map(|i| format!("variable.lex_c{i} = 5; variable.lex_d{i} = 0;"))).collect()
+    std::iter::once("variable.lex_tela = 1; variable.lex_cx = 5;".to_string()).chain((0..STRIPS).map(|i| format!("variable.lex_c{i} = 5; variable.lex_d{i} = 0;"))).collect()
 }
 /// Lo que mueve las capas, en cada fotograma: cada tira persigue a la de arriba
-/// con retraso, y el aire las ondula.
+/// con retraso, y el aire las ondula. Si no es de tela, van todas con la primera.
 pub fn physics() -> Vec<String> {
     let mut out = vec![
         // Cuánto la levanta el movimiento: correr, caer, agacharse, nadar. De pie
         // la mueve el aire, y con alas, también cada aleteo.
-        "variable.lex_cx = math.clamp(5.5 + math.sin(query.life_time * 41) * 1.6 + math.max(variable.lex_e * math.sin(variable.lex_b - 40), 0) * ((variable.lex_i1 ?? 0) > 0 ? 6 : 1.5) + (variable.lex_v * 48 + variable.lex_f * 0.9) * (1 - variable.lex_n) + variable.lex_s * 14 + variable.lex_l * 10, 2, 112);".to_string(),
+        "variable.lex_cx = math.clamp(5.5 + variable.lex_tela * (math.sin(query.life_time * 41) * 1.6 + math.max(variable.lex_e * math.sin(variable.lex_b - 40), 0) * ((variable.lex_i1 ?? 0) > 0 ? 6 : 1.5)) + (variable.lex_v * 48 + variable.lex_f * 0.9) * (1 - variable.lex_n) + variable.lex_s * 14 + variable.lex_l * 10, 2, 112);".to_string(),
     ];
     for i in 0..STRIPS {
         let from = if i == 0 { "variable.lex_cx".into() } else { format!("variable.lex_c{}", i - 1) };
         let speed = 13.0 - i as f32 * 0.7;
-        let wave = format!("math.sin(variable.lex_p - {}) * ({:.1} + variable.lex_v * {:.1})", i * 46, 0.9 + i as f32 * 0.6, 1.3 + i as f32 * 0.8);
-        out.push(format!("variable.lex_c{i} = variable.lex_c{i} + ({from} * {:.2} + {wave} - variable.lex_c{i}) * math.min(query.delta_time * {speed:.1}, 1);", if i == 0 { 1.0 } else { 0.97 }));
-        let from = if i == 0 { "(variable.lex_y + math.sin(query.life_time * 53) * 1.4)".into() } else { format!("variable.lex_d{}", i - 1) };
-        out.push(format!("variable.lex_d{i} = variable.lex_d{i} + ({from} - variable.lex_d{i}) * math.min(query.delta_time * {:.1}, 1);", speed * 0.8));
+        let whole = |axis: char| if i == 0 { String::new() } else { format!("!variable.lex_tela ? variable.lex_{axis}0 : ") };
+        let wave = format!("variable.lex_tela * math.sin(variable.lex_p - {}) * ({:.1} + variable.lex_v * {:.1})", i * 46, 0.9 + i as f32 * 0.6, 1.3 + i as f32 * 0.8);
+        out.push(format!("variable.lex_c{i} = {}variable.lex_c{i} + ({from} * {:.2} + {wave} - variable.lex_c{i}) * math.min(query.delta_time * {speed:.1}, 1);", whole('c'), if i == 0 { 1.0 } else { 0.97 }));
+        let from = if i == 0 { "(variable.lex_y + variable.lex_tela * math.sin(query.life_time * 53) * 1.4)".into() } else { format!("variable.lex_d{}", i - 1) };
+        out.push(format!("variable.lex_d{i} = {}variable.lex_d{i} + ({from} - variable.lex_d{i}) * math.min(query.delta_time * {:.1}, 1);", whole('d'), speed * 0.8));
     }
     out
 }
@@ -519,3 +521,37 @@ pub static ALL: [Cape; 32] = [
     Cape { id: "cape-endcape", name: "Vacío del End", art: Art::Saved(saved!("endcape")), frames: 24, fps: 8.0 },
     Cape { id: "cape-pirate", name: "Pirata", art: Art::Painted(pirate), frames: 1, fps: 0.0 },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stage::{Doing, Stage};
+
+    /// Con la física, cada tira va por su lado; sin ella es de una pieza, como la
+    /// del juego: quieta no se mueve y al correr se levanta entera.
+    #[test]
+    fn without_physics_it_is_one_piece() {
+        let mut stage = Stage::new(&Default::default());
+        let mut run = |cloth: f32, speed: f32| {
+            stage.set("variable.lex_tela", cloth);
+            let (mut bend, mut least, mut most) = (0f32, 99f32, 0f32);
+            for i in 0..240 {
+                stage.step(1.0 / 60.0, Doing { speed, ..Default::default() }, 0.0);
+                if i < 120 {
+                    continue;
+                }
+                let angles: Vec<f32> = (0..STRIPS).map(|i| stage.get(&format!("variable.lex_c{i}"))).collect();
+                bend = bend.max(angles.iter().map(|a| (a - angles[0]).abs()).fold(0.0, f32::max));
+                (least, most) = (least.min(angles[0]), most.max(angles[0]));
+            }
+            (bend, most - least, most)
+        };
+        let (bend, moved, _) = run(1.0, 0.0);
+        assert!(bend > 0.8 && moved > 0.5, "{bend} {moved}");
+        let (bend, moved, still) = run(0.0, 0.0);
+        assert!(bend == 0.0 && moved < 0.2 && (4.0..8.0).contains(&still), "{bend} {moved} {still}");
+        let (bend, _, high) = run(0.0, 5.6);
+        assert!(bend == 0.0 && high > 40.0, "{bend} {high}");
+        assert!(run(1.0, 5.6).0 > 0.8);
+    }
+}

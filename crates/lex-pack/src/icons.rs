@@ -71,7 +71,8 @@ fn dye(mut i: Image) -> Image {
     i
 }
 
-/// Cada pieza (`diamante_casco`…), los élitros (`elytra`) y el cuadro (`cuadro`).
+/// Cada pieza (`diamante_casco`…), los élitros (`elytra`), los efectos de poción
+/// (`effect_speed`…) y el cuadro (`cuadro`).
 pub fn all(source: &Source) -> Vec<(String, Image)> {
     let mut out = Vec::new();
     for (name, english, old) in MATERIALS {
@@ -84,6 +85,12 @@ pub fn all(source: &Source) -> Vec<(String, Image)> {
         }
     }
     out.extend(tools(source));
+    // Los de los efectos de poción miden 18 píxeles.
+    out.extend(lex_core::effects::ALL.iter().filter_map(|e| {
+        // El veneno mortal se enseña como el normal.
+        let shown = if e.id == "fatal_poison" { "poison" } else { e.id };
+        Some((format!("effect_{}", e.id), source.image(&format!("textures/ui/{shown}_effect"))?))
+    }));
     out.extend(source.item("elytra", Some(0)).or_else(|| source.image("textures/items/elytra")).map(|i| ("elytra".into(), i)));
     out.extend(slot(source).map(|i| ("cuadro".into(), i)));
     for (_, i) in &mut out {
@@ -210,8 +217,12 @@ mod tests {
         let found = all(&Source::new(&[], &vanilla));
         // Armaduras: siete materiales enteros y la tortuga, que solo tiene casco.
         // Herramientas: siete materiales por seis. Doce cosas sueltas más (arco,
-        // tridente, escudo…) y el cuadro.
-        assert_eq!(found.len(), 7 * 4 + 1 + 7 * 6 + 12 + 1, "{:?}", found.iter().map(|f| &f.0).collect::<Vec<_>>());
+        // tridente, escudo…) y el cuadro. Efectos de poción: todos menos los tres que
+        // el juego no llega a enseñar, porque duran un instante.
+        assert_eq!(found.len(), 7 * 4 + 1 + 7 * 6 + 12 + 1 + (38 - 3), "{:?}", found.iter().map(|f| &f.0).collect::<Vec<_>>());
+        for e in ["speed", "strength", "fatal_poison", "breath_of_the_nautilus"] {
+            assert!(found.iter().any(|(n, i)| *n == format!("effect_{e}") && i.w >= 16), "{e}");
+        }
         assert!(found.iter().all(|(_, i)| i.px.iter().any(|p| p[3] > 0)));
     }
 }

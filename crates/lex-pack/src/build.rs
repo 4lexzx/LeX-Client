@@ -192,15 +192,21 @@ fn slot(files: &mut Files, d: &mut Json, slot: Slot, wearing: &Wearing) {
 /// encantamientos. Las reconoce por su tamaño, que no usa nadie más.
 pub const LIVE: [(&str, usize); 3] = [("textures/ui/cross_hair", 67), ("textures/misc/enchanted_item_glint", 139), ("textures/misc/enchanted_actor_glint", 141)];
 
+/// Una de ellas tal como la trae el paquete que lleves, ya de su tamaño.
+pub fn plain(source: &Source, (path, side): (&str, usize)) -> Option<Image> {
+    let i = source.image(path)?;
+    // Si trae varias imágenes seguidas, vale la primera.
+    let first = if i.h > i.w { Image { w: i.w, h: i.w, px: i.px[..i.w * i.w].to_vec() } } else { i };
+    Some(first.resize(side, side))
+}
+
 /// Se ven como las del paquete que lleves hasta que el cliente las cambia.
 fn live(files: &mut Files, layers: &[Layer], vanilla: &Vanilla) {
     let below: Vec<Layer> = layers.iter().filter(|l| l.id != ID).cloned().collect();
     let source = Source::new(&below, vanilla);
-    for (path, side) in LIVE {
-        if let Some(i) = source.image(path) {
-            // Si trae varias imágenes seguidas, vale la primera.
-            let first = if i.h > i.w { Image { w: i.w, h: i.w, px: i.px[..i.w * i.w].to_vec() } } else { i };
-            files.insert(format!("{path}.png"), first.resize(side, side).png());
+    for one in LIVE {
+        if let Some(image) = plain(&source, one) {
+            files.insert(format!("{}.png", one.0), image.png());
         }
     }
 }
@@ -242,7 +248,9 @@ fn ours(wearing: &Wearing) -> (Files, Json) {
     let me = format!("variable.lex_me = {DOLL} ? 1 : query.is_local_player;");
     let start = [me.clone(), "variable.lex_on = 0; variable.lex_c = 0; variable.lex_plate = 0;".into()].into_iter().chain(motion::start()).chain(capes::start());
     list(&mut d["scripts"], "initialize").extend(start.map(Json::from));
-    let body = motion::each_frame().into_iter().chain(capes::physics()).collect::<Vec<_>>().join(" ");
+    // Con el módulo apagado llega un 1 justo; sin cliente, nada.
+    let cloth = format!("temp.lex_t = {}; variable.lex_tela = (temp.lex_t > 0.5 && temp.lex_t < 1.5) ? 0 : 1;", ask(channel::VALUE, &[&channel::value::SWITCH.to_string(), "0"]));
+    let body = std::iter::once(cloth).chain(motion::each_frame()).chain(capes::physics()).collect::<Vec<_>>().join(" ");
     let lines = [
         me,
         "variable.lex_on = variable.lex_me && !(variable.is_first_person ?? 0) && !(variable.map_face_icon ?? 0);".into(),

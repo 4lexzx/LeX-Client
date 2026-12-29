@@ -30,11 +30,11 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::info;
 use crate::game::world::{self, Event};
-use crate::game::{hands, items, molang, options, packs, players, view, wardrobe};
+use crate::game::{effects, hands, items, molang, options, packs, players, view, wardrobe};
 use crate::input::{ESCAPE, Input, LBUTTON, RBUTTON, RETURN, gameinput, window};
 #[cfg(feature = "dev")]
 use crate::warning;
-use crate::{gfx, net, sound};
+use crate::{careful, gfx, net, sound};
 use frames::Frames;
 use icons::Icons;
 use paint::Paint;
@@ -507,7 +507,11 @@ impl App {
         self.welcome.tick(inside, playing, now);
         self.shortcuts(input, playing, now);
         self.watch_world(input, playing, now);
+        careful::tick(now);
         self.tweaks.tick(&self.config, &self.game_keys, input, playing, now, dt);
+        if self.tweaks.adopt(&mut self.config) {
+            self.changed(now);
+        }
         if self.stopwatch.1 {
             self.stopwatch.0 += dt;
         }
@@ -569,7 +573,8 @@ impl App {
         if pressed(input, theme.menu_key) {
             let writing = self.kit.as_ref().is_some_and(|k| k.capturing || k.writing);
             match self.view {
-                View::Closed if playing || (input.focused && self.why == Why::Pause) => {
+                // Como en Java, solo jugando: en las pantallas del juego se escribe.
+                View::Closed if playing => {
                     self.menu = Menu::default();
                     self.turn(View::Menu, now);
                     return;
@@ -752,6 +757,7 @@ impl App {
             d.speed = me.map(|m| m.speed);
             d.offhand = packs::offhand_slot() && me.is_some_and(|m| m.offhand);
             d.hands = hands.map(|h| h.filter(|_| inside).map(|h| hud::Tool { name: h.name, damage: h.damage, count: h.count }));
+            d.effects = if inside { effects::now() } else { Vec::new() };
             d.world = me.map(|m| (m.day as u32, (m.time * 24.0 + 6.0) % 24.0));
             d.combo = w.combat.combo;
             d.reach = w.combat.reach.filter(|r| now - r.1 < 4.0).map(|r| r.0);
@@ -1070,6 +1076,14 @@ fn checks(now: f64) -> Vec<Check> {
         },
         Check { name: "Ratón y teclado", ok: gameinput::ready().then_some(true), detail: if gameinput::ready() { "Zoom y perspectiva libre listos".into() } else { "Se comprueba al mover el ratón en el juego".into() } },
     ];
+    let off = careful::off();
+    if !off.is_empty() {
+        // De una opción del juego se dice el módulo que la usa.
+        let modules = Config::default().modules;
+        let name = |what: &String| modules.iter().find(|m| m.wants().iter().any(|w| w.0 == what)).map_or(what.clone(), |m| m.label.into());
+        let names: std::collections::BTreeSet<String> = off.iter().map(name).collect();
+        out.push(Check { name: "Seguro", ok: Some(false), detail: format!("El juego se cerró al usar {}: LeX lo ha apagado", names.into_iter().collect::<Vec<_>>().join(", ")) });
+    }
     if let Some(at) = net::server() {
         out.push(Check { name: "Servidor", ok: Some(true), detail: net::ping().map_or(at.clone(), |p| format!("{at} · {p} ms")) });
     }

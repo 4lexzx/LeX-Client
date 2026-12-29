@@ -10,6 +10,8 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
+use window::Typed;
+
 pub const LBUTTON: u8 = 0x01;
 pub const RBUTTON: u8 = 0x02;
 pub const RETURN: u8 = 0x0D;
@@ -17,6 +19,9 @@ pub const ESCAPE: u8 = 0x1B;
 
 /// Estado de las teclas que interesan, mirado una vez por fotograma. No usa
 /// ganchos globales de ratón: esos retrasan cada movimiento en todo Windows.
+///
+/// Una tecla se cuenta como pulsada solo cuando le llega a la ventana del juego.
+/// Lo que se escribe en otra no es para LeX, aunque Windows lo tenga apuntado.
 pub struct Input {
     down: [bool; 256],
     pressed: [bool; 256],
@@ -26,7 +31,7 @@ pub struct Input {
     left: VecDeque<f64>,
     right: VecDeque<f64>,
     /// Teclas que ha recibido la ventana en este fotograma.
-    typed: Vec<u8>,
+    typed: Vec<Typed>,
     /// Los clics llegan uno a uno como mensajes: no hace falta mirar el botón.
     exact: bool,
     pub clicks: u64,
@@ -41,28 +46,38 @@ impl Default for Input {
 
 impl Input {
     pub fn sample(&mut self, window: HWND, now: f64, watch: impl Iterator<Item = u8>) {
-        self.focused = cursor::background() || unsafe { GetForegroundWindow() } == window;
-        self.gameplay = self.focused && cursor::game_hides_it();
-        self.pressed = [false; 256];
-        let (was, focused) = (self.down, self.focused);
-        self.down = [false; 256];
-        for key in watch.chain([LBUTTON, RBUTTON, RETURN, ESCAPE]) {
-            let k = key as usize;
-            if k == 0 || self.down[k] || self.pressed[k] {
-                continue;
-            }
-            let mut state = if cursor::background() { 0 } else { unsafe { GetAsyncKeyState(key.into()) as u16 } };
-            if cfg!(feature = "dev") {
-                state |= gameinput::simulated(key);
-            }
-            // El bit bajo cuenta las pulsaciones más cortas que un fotograma.
-            self.down[k] = focused && state & 0x8000 != 0;
-            self.pressed[k] = focused && ((self.down[k] && !was[k]) || (state & 1 != 0 && !was[k]));
-        }
-        self.typed = window::take_typed();
+        let focused = cursor::background() || unsafe { GetForegroundWindow() } == window;
+        let held = |key: u8| {
+            // En las pruebas de fondo, el teclado de verdad es de quien use el equipo.
+            let real = !cursor::background() && unsafe { GetAsyncKeyState(key.into()) } < 0;
+            real || (cfg!(feature = "dev") && gameinput::simulated(key) != 0)
+        };
         let sent = window::take_clicks();
+        self.look(focused, watch, held, window::take_typed(), &sent);
+        self.gameplay = focused && cursor::game_hides_it();
         let playing = self.gameplay && !cursor::menu_open();
         self.count(if playing { sent } else { Vec::new() }, playing, now);
+    }
+
+    /// `held`: si una tecla está pulsada ahora mismo, sea para quien sea.
+    fn look(&mut self, focused: bool, watch: impl Iterator<Item = u8>, held: impl Fn(u8) -> bool, typed: Vec<Typed>, sent: &[(bool, f64)]) {
+        // Al volver al juego, lo que ya estuviera pulsado no se acaba de pulsar.
+        let before = std::mem::replace(&mut self.focused, focused);
+        let steady = focused && before;
+        let was = std::mem::replace(&mut self.down, [false; 256]);
+        for key in watch.chain([LBUTTON, RBUTTON]) {
+            self.down[key as usize] = focused && held(key);
+        }
+        self.pressed = [false; 256];
+        self.typed = if focused { typed } else { Vec::new() };
+        for t in &self.typed {
+            self.pressed[t.key as usize] = true;
+        }
+        for (key, right) in [(LBUTTON, false), (RBUTTON, true)] {
+            let k = key as usize;
+            let seen = !self.exact && steady && self.down[k] && !was[k];
+            self.pressed[k] = focused && (seen || sent.iter().any(|s| s.0 == right));
+        }
     }
 
     /// Apunta los clics de este fotograma: los que han llegado como mensajes o,
@@ -93,7 +108,7 @@ impl Input {
     }
     /// La ha recibido el juego: vale para saber qué ha abierto.
     pub fn typed(&self, key: u8) -> bool {
-        self.typed.contains(&key)
+        self.typed.iter().any(|t| t.key == key && t.game)
     }
     pub fn cps(&self) -> [u32; 2] {
         [self.left.len() as u32, self.right.len() as u32]
@@ -121,6 +136,42 @@ mod tests {
         input.pressed[LBUTTON as usize] = false;
         input.count(Vec::new(), true, 5.1);
         assert_eq!(input.cps(), [0, 0]);
+    }
+
+    #[test]
+    fn what_is_typed_in_another_window_is_not_for_lex() {
+        const L: u8 = 0x4C;
+        let key = |game| vec![Typed { key: L, game }];
+        let mut input = Input::default();
+        let mut look = |focused, held: bool, typed: Vec<Typed>| {
+            input.look(focused, [L].into_iter(), |k| held && k == L, typed, &[]);
+            assert_eq!(input.focused, focused);
+            (input.pressed(L), input.down(L), input.typed(L))
+        };
+        // En el juego, una pulsación más corta que un fotograma también cuenta, y
+        // mantenerla no la repite.
+        assert_eq!(look(true, false, key(true)), (true, false, true));
+        assert_eq!(look(true, true, Vec::new()), (false, true, false));
+        // Fuera, nada; y al volver con ella pulsada, tampoco.
+        assert_eq!(look(false, true, Vec::new()), (false, false, false));
+        assert_eq!(look(true, true, Vec::new()), (false, true, false));
+        // Llegó justo antes de cambiar de ventana.
+        assert_eq!(look(false, false, key(true)), (false, false, false));
+        // Con el menú de LeX abierto, el juego no la ve pero LeX sí.
+        assert_eq!(look(true, true, key(false)), (true, true, false));
+    }
+
+    #[test]
+    fn a_click_that_comes_as_a_message_counts_once() {
+        let mut input = Input::default();
+        let mut look = |focused, held, sent: &[(bool, f64)]| {
+            input.look(focused, [].into_iter(), |_| held, Vec::new(), sent);
+            input.exact |= !sent.is_empty();
+            input.pressed(LBUTTON)
+        };
+        // Si no llegan mensajes, vale el botón, menos el clic con que se vuelve.
+        assert_eq!([look(true, true, &[]), look(true, false, &[]), look(true, true, &[])], [false, false, true]);
+        assert_eq!([look(true, false, &[(false, 1.0)]), look(true, true, &[])], [true, false]);
     }
 
     #[test]

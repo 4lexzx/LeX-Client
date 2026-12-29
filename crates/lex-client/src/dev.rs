@@ -233,6 +233,7 @@ fn run(line: &str, dir: &Path) -> String {
             return crate::game::crowd::describe();
         }
         "manos" => return format!("{:?}", crate::game::hands::held()),
+        "efectos" => return format!("{:?}", crate::game::effects::now()),
         "ritmo" => return format!("fotograma, LeX, espera (us): {:?}", crate::overlay::PACE),
         "obligar" => crate::game::packs::PRETEND_FORCED.store(rest.first() == Some(&"si"), Ordering::Relaxed),
         "paquetes" => return format!("{:?}\ndebajo: {:?}", crate::game::packs::status(), crate::game::packs::below()),

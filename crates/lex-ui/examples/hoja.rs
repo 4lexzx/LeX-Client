@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use egui::{Color32, ColorImage, Context, Event, Modifiers, PointerButton, pos2};
 use lex_core::config::Profiles;
-use lex_core::{Category, Config};
+use lex_core::{Category, Config, Value};
 use lex_cosmetics::catalog::Slot;
 use lex_cosmetics::stage::Act;
 use lex_ui::closet::Dress;
@@ -130,7 +130,7 @@ fn main() {
     menu(&mut s, "menu-color", vec![], &mut Menu::default());
     s.config.theme.tiles = false;
     let index = |s: &Stage, id: &str| s.config.modules.iter().position(|m| m.id == id);
-    for (name, id) in [("ajustes-teclas", "Teclas"), ("ajustes-mira", "Crosshair"), ("ajustes-fps", "FPS"), ("ajustes-armadura", "Armadura"), ("ajustes-optimizador", "Optimizador"), ("ajustes-zoom", "Zoom"), ("ajustes-nombre", "Nombre en F5")] {
+    for (name, id) in [("ajustes-teclas", "Teclas"), ("ajustes-mira", "Crosshair"), ("ajustes-fps", "FPS"), ("ajustes-armadura", "Armadura"), ("ajustes-optimizador", "Optimizador"), ("ajustes-zoom", "Zoom"), ("ajustes-nombre", "Nombre en F5"), ("ajustes-efectos", "Efectos")] {
         let open = index(&s, id);
         menu(&mut s, name, vec![], &mut at(Tab::Modules, Filter::All, open));
     }
@@ -272,6 +272,38 @@ fn main() {
             hud::hit_mark(p, r.center(), 0.08, Color32::WHITE, 1.0);
             hud::nametag(p, kit, pos2(960.0, 420.0), "Steve286646", config.module("Nombre en F5"), 1.0);
             hud::crosshair(p, r.center(), &lex_core::catalog::crosshairs()[0].1, 2.0, None, false);
+        });
+    }
+    if want("efectos") {
+        // Los mismos, de cada una de las maneras en que se pueden poner.
+        let ways: [(&[(&str, Value)], [f32; 2]); 8] = [
+            (&[], [0.02, 0.05]),
+            (&[("Del color del efecto", Value::Bool(true)), ("Barra de tiempo", Value::Bool(true))], [0.2, 0.05]),
+            (&[("Nombre", Value::Bool(false))], [0.42, 0.05]),
+            (&[], [0.98, 0.05]),
+            (&[("Barra de tiempo", Value::Bool(true)), ("Fondo", Value::Bool(true))], [0.98, 0.3]),
+            (&[("Nombre", Value::Bool(false)), ("En horizontal", Value::Bool(true))], [0.42, 0.3]),
+            (&[("En horizontal", Value::Bool(true)), ("Barra de tiempo", Value::Bool(true))], [0.02, 0.45]),
+            (&[("Icono", Value::Bool(false))], [0.02, 0.62]),
+        ];
+        let many = HudData { effects: (1..=38).map(|kind| hud::Effect { kind, level: kind % 5, left: (kind % 6 != 0).then_some(f32::from(kind) * 37.0), whole: f32::from(kind) * 50.0 }).collect(), ..data.clone() };
+        s.shot("efectos", vec![], |ui, kit, _| {
+            for (ajustes, place) in ways {
+                let mut all = Config::default().modules;
+                all.retain(|m| m.id == "Efectos");
+                for (name, value) in ajustes {
+                    all[0].set(name, *value);
+                }
+                (all[0].enabled, all[0].place) = (true, place);
+                hud::draw(ui.painter(), kit, &all, &data, ui.max_rect(), 1.0);
+            }
+            let mut all = Config::default().modules;
+            all.retain(|m| m.id == "Efectos");
+            (all[0].enabled, all[0].place) = (true, [0.5, 0.0]);
+            for (i, part) in many.effects.chunks(10).enumerate() {
+                all[0].place = [0.25 + i as f32 * 0.17, 0.95];
+                hud::draw(ui.painter(), kit, &all, &HudData { effects: part.to_vec(), ..data.clone() }, ui.max_rect(), 1.0);
+            }
         });
     }
     if want("hud") {

@@ -108,6 +108,19 @@ pub struct Rival {
     pub age: f32,
 }
 
+/// Un efecto de poción.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Effect {
+    /// Su número en el juego ([`lex_core::effects::of`]).
+    pub kind: u8,
+    /// 0 es el nivel I.
+    pub level: u8,
+    /// Segundos que le quedan. `None`: no se acaba.
+    pub left: Option<f32>,
+    /// Los que tenía al empezar.
+    pub whole: f32,
+}
+
 /// Todo lo que el HUD puede enseñar. `None` = todavía no se sabe.
 #[derive(Clone, Default)]
 pub struct HudData {
@@ -148,6 +161,7 @@ pub struct HudData {
     pub session: f32,
     pub stopwatch: f32,
     pub rival: Option<Rival>,
+    pub effects: Vec<Effect>,
 }
 
 impl HudData {
@@ -155,6 +169,7 @@ impl HudData {
     pub fn sample(time: f64) -> HudData {
         // Se pulsa un rato y, al soltarla, se apaga en 0,12 s.
         let beat = |every: f64, on: f64| (1.0 - ((time % every) - on).max(0.0) / 0.12).max(0.0) as f32;
+        let effect = |kind, level, whole: f64| Effect { kind, level, left: Some((whole - time % whole) as f32), whole: whole as f32 };
         HudData {
             time,
             fps: 144.0,
@@ -195,6 +210,7 @@ impl HudData {
                 head: None,
                 age: 0.5,
             }),
+            effects: vec![effect(10, 0, 9.0), effect(1, 1, 92.0), effect(12, 0, 480.0)],
         }
     }
 }
@@ -493,8 +509,100 @@ fn element(m: &Module, part: Option<usize>, d: &HudData, ink: &Ink) -> Option<Ve
         "Teclas" => keystrokes(m, d, ink),
         "Armadura" => armor(m, part, d, ink)?,
         "Rival" => rival(m, d, ink)?,
+        "Efectos" => effects(m, d, ink)?,
         _ => return None,
     })
+}
+
+/// Lo que queda, como lo escribe el juego: 1:32.
+fn countdown(left: Option<f32>) -> String {
+    let Some(s) = left.map(|s| s.max(0.0) as u32) else { return "∞".into() };
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// Como en el juego, el nivel I no se escribe.
+fn roman(level: u8) -> String {
+    const ALL: [&str; 10] = ["", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+    ALL.get(usize::from(level)).map_or_else(|| (u32::from(level) + 1).to_string(), |s| s.to_string())
+}
+
+/// El color de un efecto, lo bastante claro para leerse sobre el juego.
+fn readable(c: Color) -> Color32 {
+    let [r, g, b, _] = c.0;
+    let most = f32::from(r.max(g).max(b)).max(1.0);
+    // Primero se le sube la fuerza sin cambiar el tono; luego, un poco de blanco.
+    let up = (190.0 / most).max(1.0);
+    let full = Color32::from_rgb((f32::from(r) * up) as u8, (f32::from(g) * up) as u8, (f32::from(b) * up) as u8);
+    mix(full, Color32::WHITE, 0.25)
+}
+
+/// Los efectos que llevas: su icono del juego, su nombre con el nivel y lo que
+/// les queda. Primero los que antes se acaban.
+fn effects(m: &Module, d: &HudData, ink: &Ink) -> Option<Vec2> {
+    const ICON: f32 = 36.0;
+    let (icon, name, bar) = (m.on("Icono"), m.on("Nombre"), m.on("Barra de tiempo"));
+    // El icono, hacia el borde de la pantalla que tenga más cerca.
+    let right = match m.choice("Lado del icono") {
+        0 => m.place[0] > 0.5,
+        n => n == 2,
+    };
+    let pad = if ink.st.back.is_some() || ink.st.border { PAD } else { Vec2::ZERO };
+    let lead = if icon { ICON + 8.0 } else { 0.0 };
+    let tall = if name { LINE * 2.0 } else if icon { ICON } else { LINE };
+    let step = tall + if bar { 8.0 } else { 0.0 } + 6.0;
+    let mut rows = Vec::new();
+    for e in d.effects.iter().filter(|e| e.left.is_some() || !m.on("Ocultar los que no se acaban")) {
+        let kind = lex_core::effects::of(e.kind);
+        let color = kind.map_or(Color32::WHITE, |k| readable(k.color));
+        let (mut title, level, time) = (kind.map_or_else(|| format!("Efecto {}", e.kind), |k| k.name.to_string()), roman(e.level), countdown(e.left));
+        if !level.is_empty() {
+            title = format!("{title} {level}");
+        }
+        let short = if level.is_empty() { level } else { format!("{level} ") };
+        let wide = |parts: &[(&str, Tone)]| ink.layout(parts, TEXT, 0).size().x / ink.k();
+        let w = if name { wide(&[(&title, Tone::Plain)]).max(wide(&[(&time, Tone::Accent)])) } else { wide(&[(&short, Tone::Plain), (&time, Tone::Accent)]) };
+        rows.push((e, kind, color, title, short, time, lead + w));
+    }
+    let widest = rows.iter().map(|r| r.6).reduce(f32::max)?;
+    let across = m.on("En horizontal");
+    let size = if across {
+        vec2(rows.iter().map(|r| r.6 + 14.0).sum::<f32>() - 14.0, step - 6.0)
+    } else {
+        vec2(widest, step * rows.len() as f32 - 6.0)
+    } + pad * 2.0;
+    if !ink.draw {
+        return Some(size);
+    }
+    ink.boxed(size.x, size.y);
+    let mut at = pad;
+    for (e, kind, color, title, short, time, own) in &rows {
+        let w = if across { *own } else { widest };
+        if icon {
+            let (x, y) = (if right { at.x + w - ICON } else { at.x }, at.y + (tall - ICON) / 2.0);
+            match kind.and_then(|k| ink.kit.items.get(&format!("effect_{}", k.id))) {
+                Some(t) => kit::quad(ink.p, t.id(), ink.area(x, y, ICON, ICON), kit::FULL, ink.fade(Color32::WHITE)),
+                None => kit::icon(ink.p, ink.area(x, y, ICON, ICON).center(), ICON * 0.8 * ink.k(), kit::module_icon("Efectos"), ink.fade(*color)),
+            }
+        }
+        // En los últimos segundos late, una vez en cada uno.
+        let late = e.left.filter(|left| m.on("Parpadea al acabarse") && *left < m.int("Desde") as f32);
+        let ink = &Ink { alpha: ink.alpha * late.map_or(1.0, |left| 0.65 + 0.35 * (left * std::f32::consts::TAU).cos()), ..*ink };
+        let (x, side) = if right { (at.x + w - lead, 1.0) } else { (at.x + lead, 0.0) };
+        if name {
+            let tone = if m.on("Del color del efecto") { Tone::Fixed(*color) } else { Tone::Plain };
+            ink.text(x, at.y, side, &[(title, tone)], TEXT);
+            ink.text(x, at.y + LINE, side, &[(time, Tone::Accent)], TEXT);
+        } else {
+            ink.text(x, at.y + (tall - LINE) / 2.0, side, &[(short, Tone::Plain), (time, Tone::Accent)], TEXT);
+        }
+        if bar {
+            let part = e.left.map_or(1.0, |left| (left / e.whole.max(0.05)).clamp(0.0, 1.0));
+            ink.rect(at.x, at.y + tall + 3.0, w, 4.0, Color32::from_black_alpha(150));
+            ink.rect(if right { at.x + w * (1.0 - part) } else { at.x }, at.y + tall + 3.0, w * part, 4.0, *color);
+        }
+        at += if across { vec2(w + 14.0, 0.0) } else { vec2(0.0, step) };
+    }
+    Some(size)
 }
 
 fn coordinates(m: &Module, d: &HudData, ink: &Ink) -> Option<Vec2> {
@@ -1058,5 +1166,7 @@ mod tests {
     fn times_are_readable() {
         assert_eq!(clock(5040.0), "1 h 24 min");
         assert_eq!(clock(65.0), "1 min 05 s");
+        assert_eq!([Some(92.9), Some(9.0), Some(0.4), Some(3725.0), None].map(countdown), ["1:32", "0:09", "0:00", "1:02:05", "∞"]);
+        assert_eq!([0, 1, 3, 9, 254].map(roman), ["", "II", "IV", "X", "255"]);
     }
 }

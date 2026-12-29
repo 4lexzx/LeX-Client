@@ -18,8 +18,9 @@ use std::time::Instant;
 
 use super::offsets::{Crowd, Poses};
 use crate::hook::{Original, inline};
-use crate::{info, warning};
+use crate::{careful, info, warning};
 
+const NAME: &str = "Multitudes ligeras";
 /// Lo que se puede gastar en cada fotograma en la postura de los demás.
 const TIME: f32 = 1.6e-3;
 /// A quien cuesta menos que esto no merece la pena quitarle nada.
@@ -62,7 +63,11 @@ static SCRIPT: Original = Original::new();
 static MANY: Original = Original::new();
 static POSE: Original = Original::new();
 static EARLY: Original = Original::new();
-static ON: AtomicBool = AtomicBool::new(true);
+static ON: AtomicBool = AtomicBool::new(false);
+/// Ya ha habido alguien con quien usarlo.
+static USED: AtomicBool = AtomicBool::new(false);
+/// Lo que hay que tocar del juego, hasta que se encienda por primera vez.
+static WAITING: Mutex<Option<(usize, Poses)>> = Mutex::new(None);
 /// Tu jugador: ese se anima siempre.
 static ME: AtomicUsize = AtomicUsize::new(0);
 static AT: Mutex<Option<At>> = Mutex::new(None);
@@ -228,8 +233,22 @@ pub fn me(actor: usize) {
     ME.store(actor, Ordering::Relaxed);
 }
 
+/// Lo enciende o lo apaga. Mientras no se encienda, el juego no se toca.
 pub fn enable(on: bool) {
+    let on = on && (ON.load(Ordering::Relaxed) || careful::allowed(NAME));
     ON.store(on, Ordering::Relaxed);
+    if !on {
+        return;
+    }
+    let Some((base, poses)) = WAITING.try_lock().ok().and_then(|mut w| w.take()) else { return };
+    careful::begin([NAME.to_string()]);
+    // Aparte: hay que parar el juego un instante, y esto llega de quien lo dibuja.
+    std::thread::spawn(move || crate::log::guard("multitudes", || hook_all(base, &poses)));
+}
+
+/// Deja listo lo que hará falta si se enciende.
+pub fn prepare(base: usize, poses: &Poses) {
+    *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some((base, poses.clone()));
 }
 
 unsafe extern "system" fn draw(this: usize, context: usize, data: *const usize) -> usize {
@@ -251,6 +270,13 @@ unsafe extern "system" fn draw(this: usize, context: usize, data: *const usize) 
     }
 }
 
+/// La primera vez que se usa de verdad se hace con cuidado.
+fn first_time() {
+    if !USED.swap(true, Ordering::Relaxed) {
+        careful::begin([NAME.to_string()]);
+    }
+}
+
 /// A quién se va a dibujar y si le vale la postura que tiene. `None` si no es
 /// asunto de LeX.
 unsafe fn turn(data: *const usize) -> Option<(usize, bool)> {
@@ -261,6 +287,7 @@ unsafe fn turn(data: *const usize) -> Option<(usize, bool)> {
         if actor == 0 || body == 0 || actor == ME.load(Ordering::Relaxed) || *((body + at.menu) as *const u32) == MENU {
             return None;
         }
+        first_time();
         let frame = *(at.frame as *const u64);
         let last = (body + at.last) as *mut u64;
         let place = *data.byte_add(PLACE).cast::<[f32; 3]>();
@@ -322,6 +349,7 @@ unsafe fn choose(lot: usize, context: usize) -> Option<()> {
         if from == 0 || !(1..=4096).contains(&count) {
             return None;
         }
+        first_time();
         let view = *((*(context as *const usize) + many.camera[0] as usize) as *const usize);
         if view == 0 {
             return None;
@@ -425,7 +453,7 @@ unsafe fn divert(call: usize, ours: usize, real: &Original) -> Option<()> {
     }
 }
 
-pub fn install(base: usize, p: &Poses) {
+fn hook_all(base: usize, p: &Poses) {
     *AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(At { body: p.body as usize, menu: p.menu as usize, last: p.last as usize, frame: base + p.frame as usize, many: p.crowd.clone() });
     let hook = |at: u32, ours: *const (), real: &Original| unsafe { inline::install((base + at as usize) as *const u8, ours, real) };
     // Primero el guion: sin él, saltarse una postura dejaría a medias a quien se dibuja.

@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "lex-client"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "egui",
  "lex-core",
@@ -972,14 +972,14 @@ dependencies = [
 
 [[package]]
 name = "lex-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "lex-cosmetics"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "png",
  "serde_json",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "lex-launcher"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "eframe",
  "lex-core",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "lex-pack"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "lex-core",
  "lex-cosmetics",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "lex-ui"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "egui",
  "lex-core",

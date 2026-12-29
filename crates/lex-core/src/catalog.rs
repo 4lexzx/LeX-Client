@@ -194,6 +194,17 @@ fn hud_modules(add: &mut dyn FnMut(Builder)) {
     add(text("Tiempo de combate", "Segundos desde el último golpe", 0.5, 0.81).words("combat tag"));
     add(text("Kills", "Las de esta partida: empieza de cero en cada una y no se pierde si reapareces", 0.992, 0.30).label("Bajas").on().with(vec![toggle("Récord", true).help("Enseña también tu mejor partida")]).words("kills racha"));
     add(text("Bloques", "Cuántos te quedan en la mano", 0.5, 0.72).on().words("contador cantidad"));
+    add(hud("Efectos", "Los que tienes puestos, con su nivel y el tiempo que les queda", 0.008, 0.36).label("Efectos de poción").on().with(vec![
+        toggle("Icono", true),
+        toggle("Nombre", true).help("El del efecto y su nivel"),
+        toggle("Parpadea al acabarse", true),
+        count("Desde", 10, 2, 20, "s").label("Parpadea desde").needs("Parpadea al acabarse"),
+        toggle("Barra de tiempo", false),
+        toggle("En horizontal", false),
+        toggle("Del color del efecto", false).help("Cada nombre, del color de su poción").needs("Nombre"),
+        choice("Lado del icono", 0, &["Automático", "A la izquierda", "A la derecha"]).needs("Icono").help("Automático: hacia el borde de la pantalla").extra(),
+        toggle("Ocultar los que no se acaban", false).extra(),
+    ]).words("pociones potion effects estado tiempo velocidad fuerza"));
     add(hud("Coordenadas", "Dónde estás", 0.5, 0.014).with(vec![
         toggle("En una línea", true),
         toggle("Decimales", false),
@@ -245,7 +256,7 @@ fn pvp_modules(add: &mut dyn FnMut(Builder)) {
 
 fn visual_modules(add: &mut dyn FnMut(Builder)) {
     use Tweak::{Fixed, From, When};
-    add(module("Brillo total", Visual, "Ve en la oscuridad como si fuera de día").with(vec![slider("Intensidad", 6.0, 1.0, 15.0, 0.5, "×")]).game(&[From("gfx_gamma", "Intensidad", 1.0)]).words("fullbright gamma"));
+    add(module("Brillo total", Visual, "Ves claro en las cuevas y de noche. Apagado, vuelve la oscuridad").label("Visión clara").with(vec![slider("Intensidad", 6.0, 1.0, 15.0, 0.5, "×")]).game(&[From("gfx_gamma", "Intensidad", 1.0)]).words("brillo total fullbright gamma luz oscuridad noche cueva nocturna"));
     add(module("Campo de visión", Visual, "Más ángulo del que permite el juego").with(vec![slider("FOV", 90.0, 30.0, 140.0, 1.0, "°"), toggle("Fijo al correr", false).help("No se abre al correr ni con efectos de velocidad")]).game(&[From("gfx_field_of_view", "FOV", 1.0), When("Fijo al correr", "gfx_field_of_view_toggle", 0.0)]).words("fov"));
     add(module("Lista de jugadores", Visual, "Quién hay en la partida, mientras mantienes la tecla").on().with(vec![
         key("Tecla", 9),
@@ -279,15 +290,15 @@ fn visual_modules(add: &mut dyn FnMut(Builder)) {
     ]).words("nametag"));
     add(module("Brillo de encantamiento", Visual, "Fuerza y color del brillo de lo encantado").on().with(vec![
         slider("Fuerza", 1.0, 0.0, 2.0, 0.1, "×"),
-        toggle("Color propio", false),
-        color("Color", rgba(255, 79, 217, 255)).needs("Color propio"),
+        toggle("Color propio", true).help("Sin él, el morado del juego"),
+        color("Color", rgba(64, 156, 255, 255)).needs("Color propio"),
         slider("Velocidad", 0.5, 0.0, 1.0, 0.05, ""),
     ]).game(&[From("glint_speed", "Velocidad", 1.0)]).words("glint"));
     add(module("Borde de bloque", Visual, "Contorno clásico en el bloque que miras").game(&[Fixed("gfx_classic_box_selection", 1.0)]).words("outline"));
     add(module("Sin sacudida", Visual, "La cámara no tiembla cuando te golpean").game(&[Fixed("gfx_damagebobbing", 0.0), Fixed("camera_shake", 0.0)]).words("hurtcam"));
     add(module("Sin balanceo", Visual, "La cámara no se mueve al andar").game(&[Fixed("gfx_viewbobbing", 0.0)]).words("bobbing"));
     add(module("Sin mano", Visual, "Oculta tu mano").game(&[Fixed("gfx_hidehand", 1.0)]));
-    add(module("Visión clara", Visual, "Sin la distorsión de portales y náuseas ni los pulsos de oscuridad").game(&[Fixed("screen_distortion", 0.0), Fixed("darkness_effect_modifier", 0.0)]).words("nausea"));
+    add(module("Sin mareos", Visual, "Sin la distorsión de portales y náuseas ni los pulsos de oscuridad").game(&[Fixed("screen_distortion", 0.0), Fixed("darkness_effect_modifier", 0.0)]).words("nausea distorsion portal"));
     add(module("Interfaz transparente", Visual, "La barra de objetos y el resto del HUD del juego, más transparentes").with(vec![slider("Opacidad", 0.6, 0.1, 1.0, 0.05, "")]).game(&[From("gfx_interface_opacity", "Opacidad", 1.0)]));
     add(module("Chat", Visual, "Tamaño de la letra y fondo del chat").with(vec![slider("Fondo", 0.3, 0.0, 1.0, 0.05, ""), slider("Letra", 12.0, 8.0, 24.0, 1.0, "").label("Tamaño de letra")]).game(&[From("gfx_chat_background_opacity", "Fondo", 1.0), From("chat_font_size", "Letra", 1.0)]).words("mensajes"));
     add(module("Sin ayudas", Visual, "Quita los consejos y los nombres de teclas de la pantalla").game(&[Fixed("gfx_hide_tooltips", 1.0), Fixed("game_tips_enabled", 0.0), Fixed("show_control_tips", 0.0)]).words("tooltips consejos tutorial"));
@@ -315,7 +326,7 @@ fn performance_modules(add: &mut dyn FnMut(Builder)) {
     add(module("Optimizador", Performance, "Quita lo que más pesa del juego para ganar FPS").with(vec![
         choice("Nivel", 0, &["Equilibrado", "Máximo", "A mi gusto"]).help("Equilibrado quita lo que casi no se ve. Máximo simplifica los gráficos"),
         toggle("Prioridad al juego", true).help("Windows atiende antes a Minecraft"),
-        toggle("Multitudes ligeras", false).help("Con mucha gente a la vista, a los que están lejos se les anima menos veces por segundo"),
+        toggle("Multitudes ligeras", true).help("Con mucha gente a la vista, a los que están lejos se les anima menos veces por segundo"),
         toggle("Sin efectos vibrantes", true).help("Sombras, niebla, reflejos y luz avanzada").needs(own),
         toggle("Sin suavizado", true).help("Los bordes se ven con dientes de sierra").needs(own),
         toggle("Sin burbujas", true).needs(own),

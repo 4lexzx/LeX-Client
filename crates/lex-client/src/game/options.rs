@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
 use super::memory::{each_chunk, read, text, write};
-use crate::{info, warning};
+use crate::input::window;
+use crate::{careful, info, warning};
 
 const FOV: &str = "gfx_field_of_view";
 const NEAR_TABLES: usize = 0x1000;
@@ -29,9 +30,9 @@ enum Kind {
 const MOUSE: u32 = 1;
 
 /// Dónde está el valor para el ratón de una opción que tiene uno por forma de
-/// jugar: es una tabla (factor de carga, lista, cuántos) justo detrás de `at`.
-fn switch(at: usize) -> Option<usize> {
-    let [one, head, n] = read::<[u64; 3]>(at + 8 + CURRENT)?;
+/// jugar: es una tabla (factor de carga, lista, cuántos) detrás de `at`.
+fn switch(at: usize, which: usize) -> Option<usize> {
+    let [one, head, n] = read::<[u64; 3]>(at + 8 + which)?;
     (one == 0x3F80_0000 && (1..=8).contains(&n)).then_some(())?;
     let mut node = read::<usize>(head as usize)?;
     for _ in 0..n {
@@ -43,8 +44,9 @@ fn switch(at: usize) -> Option<usize> {
     }
     None
 }
-/// Hay dos tablas seguidas; esta es la de ahora y la otra, la de fábrica.
+/// Hay dos tablas seguidas: la de ahora y la de fábrica.
 const CURRENT: usize = 0;
+const FACTORY: usize = 0x40;
 
 /// `at` apunta al puntero de su descripción; el valor va detrás.
 #[derive(Clone, Copy, Debug)]
@@ -87,8 +89,28 @@ pub fn get(tag: &str) -> Option<f32> {
         Kind::Float => read::<f32>(e.at + 0x10),
         Kind::Bool => read::<u8>(e.at + 8).filter(|v| *v <= 1).map(f32::from),
         Kind::Int => read::<i32>(e.at + 0x10).map(|v| v as f32),
-        Kind::Switches => read::<u8>(switch(e.at)?).filter(|v| *v <= 1).map(f32::from),
+        Kind::Switches => read::<u8>(switch(e.at, CURRENT)?).filter(|v| *v <= 1).map(f32::from),
     }
+}
+
+/// El valor que trae el juego de fábrica: lo guarda justo detrás del de ahora.
+pub fn factory(tag: &str) -> Option<f32> {
+    let e = entry(tag)?;
+    (read::<usize>(e.at)? == e.info).then_some(())?;
+    match e.kind {
+        Kind::Float => read::<f32>(e.at + 0x14).filter(|v| v.is_finite()),
+        Kind::Bool => read::<u8>(e.at + 9).filter(|v| *v <= 1).map(f32::from),
+        Kind::Int => read::<i32>(e.at + 0x14).map(|v| v as f32),
+        Kind::Switches => read::<u8>(switch(e.at, FACTORY)?).filter(|v| *v <= 1).map(f32::from),
+    }
+}
+
+/// Si entre dos valores de una opción no se nota la diferencia.
+pub fn alike(tag: &str, a: f32, b: f32) -> bool {
+    let Some(e) = entry(tag).filter(|e| e.kind == Kind::Float) else { return a == b };
+    let own = RANGES.lock().unwrap_or_else(|e| e.into_inner()).get(&e.at).copied();
+    let [low, high] = own.or_else(|| read(e.at + 8)).unwrap_or([0.0, 0.0]);
+    (a - b).abs() <= (high - low) * 0.02
 }
 
 pub fn set(tag: &str, value: f32) -> bool {
@@ -115,8 +137,87 @@ pub fn set(tag: &str, value: f32) -> bool {
         }
         Kind::Bool => write(e.at + 8, u8::from(value != 0.0)),
         Kind::Int => write(e.at + 0x10, value as i32),
-        Kind::Switches => switch(e.at).is_some_and(|at| write(at, u8::from(value != 0.0))),
+        Kind::Switches => switch(e.at, CURRENT).is_some_and(|at| write(at, u8::from(value != 0.0))),
     }
+}
+
+/// La función del juego que avisa a quien esté pendiente de una opción.
+static ANNOUNCER: AtomicUsize = AtomicUsize::new(0);
+/// Opciones cambiadas de las que todavía no se ha avisado.
+static CHANGED: Mutex<Vec<(String, Entry)>> = Mutex::new(Vec::new());
+/// De qué se avisó, con qué valor, cuándo y cuántas veces seguidas.
+static SAID: Mutex<BTreeMap<usize, (f32, Instant, u8)>> = Mutex::new(BTreeMap::new());
+
+/// Hay opciones que el juego solo mira cuando le dicen que han cambiado: la
+/// sincronía vertical, la distancia de visión, la luz suave… Estas son las que
+/// tienen a alguien apuntado para enterarse.
+fn awaited(e: &Entry) -> bool {
+    // Una lista enlazada que da la vuelta: vacía, se apunta a sí misma.
+    let head = e.info + 8;
+    read::<usize>(head).is_some_and(|first| first != head && first != 0)
+}
+
+/// Como [`set`], y además el juego lo aplica al momento.
+pub fn change(tag: &str, value: f32) -> bool {
+    if get(tag) == Some(value) {
+        return true;
+    }
+    if !set(tag, value) {
+        return false;
+    }
+    let Some(e) = entry(tag).filter(|e| ANNOUNCER.load(Ordering::Acquire) != 0 && awaited(e) && careful::allowed(tag)) else { return true };
+    if worth_saying(&mut SAID.lock().unwrap_or_else(|e| e.into_inner()), e.at, value, Instant::now()) {
+        let mut all = CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+        if !all.iter().any(|o| o.1.at == e.at) {
+            all.push((tag.into(), e));
+        }
+        drop(all);
+        window::call_announce();
+    }
+    true
+}
+
+/// Si el juego no acepta un valor y lo vuelve a cambiar, no se insiste: rehacer
+/// el mundo una y otra vez sería peor.
+fn worth_saying(said: &mut BTreeMap<usize, (f32, Instant, u8)>, at: usize, value: f32, now: Instant) -> bool {
+    let last = said.get(&at).filter(|s| s.0 == value);
+    if last.is_some_and(|s| s.2 >= 4 || now.duration_since(s.1) < Duration::from_secs(2)) {
+        return false;
+    }
+    let times = last.map_or(0, |s| s.2) + 1;
+    said.insert(at, (value, now, times));
+    true
+}
+
+/// Avisa de lo cambiado. Solo desde el hilo principal del juego, que es donde
+/// lo hacen sus propios ajustes.
+pub fn announce() {
+    let how = ANNOUNCER.load(Ordering::Acquire);
+    let all = std::mem::take(&mut *CHANGED.lock().unwrap_or_else(|e| e.into_inner()));
+    careful::begin(all.iter().map(|c| c.0.clone()));
+    for (_, e) in all {
+        if how != 0 && read::<usize>(e.at) == Some(e.info) {
+            // Recibe la lista de quien está pendiente y la opción.
+            unsafe { std::mem::transmute::<usize, extern "system" fn(usize, usize)>(how)(e.info, e.at - 8) };
+        }
+    }
+}
+
+/// Encuentra esa función: es lo último que hace el juego al leer una opción de
+/// `options.txt`, sea de la clase que sea.
+fn announcer(all: &HashMap<String, Entry>) -> Option<usize> {
+    // mov rcx,[rsi+8]; mov rdx,rsi; call
+    const LAST: [u8; 8] = [0x48, 0x8B, 0x4E, 0x08, 0x48, 0x89, 0xF2, 0xE8];
+    let of = |tag: &str| {
+        let table = read::<usize>(all.get(tag)?.at - 8)?;
+        let load = read::<usize>(table + 0x20)?;
+        let code = read::<[u8; 0x180]>(load)?;
+        let end = code.windows(LAST.len()).position(|w| w == LAST)? + LAST.len();
+        let by = i32::from_le_bytes(code.get(end..end + 4)?.try_into().ok()?);
+        (load + end + 4).checked_add_signed(by as isize)
+    };
+    let found = of(FOV)?;
+    ["gfx_smoothlighting", "gfx_viewdistance"].iter().all(|t| of(t) == Some(found)).then_some(found)
 }
 
 /// La memoria de una opción, para ver cómo la guarda una versión nueva.
@@ -168,6 +269,10 @@ pub fn start(module: std::ops::Range<usize>) {
             let begin = std::time::Instant::now();
             if let Some(found) = crate::log::guard("opciones", || scan(&module)).flatten() {
                 info!("opciones del juego: {} en {:?}", found.len(), begin.elapsed());
+                match announcer(&found) {
+                    Some(at) => ANNOUNCER.store(at, Ordering::Release),
+                    None => warning!("algunas opciones no se aplicarán hasta volver a entrar"),
+                }
                 *ENTRIES.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
                 READY.store(true, Ordering::Release);
                 return;
@@ -270,7 +375,8 @@ fn scan(module: &std::ops::Range<usize>) -> Option<HashMap<String, Entry>> {
 }
 
 /// Cambios que LeX mantiene mientras un módulo está activo. El valor que tenías
-/// se guarda en disco: aunque el juego se cierre de golpe, vuelve a su sitio.
+/// se guarda en disco, aunque ya fuera ese: así se sabe siempre qué es cosa de
+/// un módulo, y si el juego se cierra de golpe vuelve a su sitio.
 #[derive(Default)]
 pub struct Keeper {
     originals: BTreeMap<String, f32>,
@@ -296,24 +402,25 @@ impl Keeper {
         self.originals.get(tag).copied()
     }
 
-    /// Aplica lo pedido y devuelve lo que ya no se pide. `get` y `set` se
-    /// reciben para poder probarlo sin el juego.
-    pub fn apply(&mut self, wanted: &HashMap<&str, f32>, get: impl Fn(&str) -> Option<f32>, mut set: impl FnMut(&str, f32) -> bool) {
+    /// Aplica lo pedido y suelta lo que ya no se pide. `rest` dice a dónde
+    /// vuelve algo al soltarlo: recibe lo que tenías y lo que hay. `get` y `set`
+    /// se reciben para poder probarlo sin el juego.
+    pub fn apply(&mut self, wanted: &HashMap<&str, f32>, get: impl Fn(&str) -> Option<f32>, mut set: impl FnMut(&str, f32) -> bool, rest: impl Fn(&str, f32, f32) -> f32) {
         let gone: Vec<String> = self.originals.keys().filter(|t| !wanted.contains_key(t.as_str())).cloned().collect();
         for tag in gone {
-            let value = self.originals[&tag];
-            if get(&tag).is_some() && set(&tag, value) {
+            let own = self.originals[&tag];
+            if get(&tag).is_some_and(|now| set(&tag, rest(&tag, own, now))) {
                 self.originals.remove(&tag);
                 self.dirty = true;
             }
         }
         for (tag, value) in wanted {
             let Some(now) = get(tag) else { continue };
+            if !self.originals.contains_key(*tag) {
+                self.originals.insert((*tag).into(), now);
+                self.dirty = true;
+            }
             if now != *value {
-                if !self.originals.contains_key(*tag) {
-                    self.originals.insert((*tag).into(), now);
-                    self.dirty = true;
-                }
                 set(tag, *value);
             }
         }
@@ -350,7 +457,7 @@ mod tests {
         let bits = |a: f32, b: f32| u64::from(a.to_bits()) | u64::from(b.to_bits()) << 32;
         // Pieza a pieza: así no queda en la pila otra copia con la misma forma.
         let objects = Box::leak(vec![[0u64; 4]; 3].into_boxed_slice());
-        for (i, (a, b)) in [(bits(30.0, 110.0), bits(70.0, 60.0)), (1, 0), (0, 12)].into_iter().enumerate() {
+        for (i, (a, b)) in [(bits(30.0, 110.0), bits(70.0, 60.0)), (0x0101, 0), (0, 32 << 32 | 12)].into_iter().enumerate() {
             (objects[i][3], objects[i][2]) = (b, a);
             objects[i][1] = (&raw const infos[i]) as u64;
             objects[i][0] = table(i);
@@ -361,6 +468,10 @@ mod tests {
         assert_eq!(found["gfx_smoothlighting"].kind, Kind::Bool);
         *ENTRIES.lock().unwrap() = Some(found);
         assert_eq!((get(FOV), get("gfx_smoothlighting"), get("gfx_viewdistance")), (Some(70.0), Some(1.0), Some(12.0)));
+        // Al lado de cada valor está el de fábrica.
+        assert_eq!((factory(FOV), factory("gfx_smoothlighting"), factory("gfx_viewdistance"), factory("no_existe")), (Some(60.0), Some(1.0), Some(32.0), None));
+        assert!(alike(FOV, 90.0, 90.5) && !alike(FOV, 90.0, 95.0));
+        assert!(alike("gfx_viewdistance", 6.0, 6.0) && !alike("gfx_viewdistance", 6.0, 7.0));
         assert!(set(FOV, 130.0) && set("gfx_smoothlighting", 0.0) && set("gfx_viewdistance", 6.0));
         assert_eq!((get(FOV), get("gfx_smoothlighting"), get("gfx_viewdistance")), (Some(130.0), Some(0.0), Some(6.0)));
         // El margen se ensanchó para que el juego no lo recorte.
@@ -372,12 +483,51 @@ mod tests {
         assert_eq!(get("no_existe"), None);
     }
 
+    /// Un valor que el juego no acepta no se le repite sin parar.
+    #[test]
+    fn a_change_the_game_refuses_is_not_repeated_forever() {
+        let (mut said, start) = (BTreeMap::new(), Instant::now());
+        let mut say = |value: f32, ms: u64| worth_saying(&mut said, 1, value, start + Duration::from_millis(ms));
+        assert!(say(8.0, 0) && !say(8.0, 250));
+        // Encender y apagar deprisa sí se dice cada vez.
+        assert!(say(6.0, 300) && say(8.0, 400) && say(6.0, 500));
+        let times = (1..40).filter(|i| say(9.0, i * 3000)).count();
+        assert_eq!(times, 4);
+        assert!(say(6.0, 200_000));
+    }
+
+    /// Lo que ya estaba como lo pide el módulo también es cosa suya: al apagarlo
+    /// se suelta, y al irse LeX queda como lo tenía el jugador.
+    #[test]
+    fn what_was_already_like_that_is_let_go_too() {
+        let game = RefCell::new(HashMap::from([("a".to_string(), 0.0f32)]));
+        let run = |k: &mut Keeper, wanted: &[(&str, f32)], rest: fn(&str, f32, f32) -> f32| {
+            let wanted: HashMap<&str, f32> = wanted.iter().copied().collect();
+            k.apply(&wanted, |t| game.borrow().get(t).copied(), |t, v| game.borrow_mut().insert(t.into(), v).is_some(), rest);
+        };
+        let factory = |_: &str, own: f32, now: f32| if own == now { 1.0 } else { own };
+        let mut k = Keeper::default();
+        run(&mut k, &[("a", 0.0)], factory);
+        assert_eq!((game.borrow()["a"], k.original("a")), (0.0, Some(0.0)));
+        run(&mut k, &[], factory);
+        assert_eq!((game.borrow()["a"], k.original("a")), (1.0, None));
+        // Y otra vez, las que se quiera.
+        run(&mut k, &[("a", 0.0)], factory);
+        assert_eq!(game.borrow()["a"], 0.0);
+        run(&mut k, &[], factory);
+        assert_eq!(game.borrow()["a"], 1.0);
+        game.borrow_mut().insert("a".into(), 0.0);
+        run(&mut k, &[("a", 0.0)], factory);
+        run(&mut k, &[], |_, own, _| own);
+        assert_eq!(game.borrow()["a"], 0.0);
+    }
+
     #[test]
     fn the_keeper_puts_everything_back() {
         let game = RefCell::new(HashMap::from([("a".to_string(), 1.0f32), ("b".to_string(), 5.0)]));
         let run = |k: &mut Keeper, wanted: &[(&str, f32)]| {
             let wanted: HashMap<&str, f32> = wanted.iter().copied().collect();
-            k.apply(&wanted, |t| game.borrow().get(t).copied(), |t, v| game.borrow_mut().insert(t.into(), v).is_some());
+            k.apply(&wanted, |t| game.borrow().get(t).copied(), |t, v| game.borrow_mut().insert(t.into(), v).is_some(), |_, own, _| own);
         };
         let dir = std::env::temp_dir().join(format!("lex-guardian-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

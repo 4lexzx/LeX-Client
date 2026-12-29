@@ -20,7 +20,7 @@ use crate::warning;
 
 /// Mensaje a la ventana del juego: aplicar el cambio de cursor en su hilo, que
 /// es el único que puede enseñarlo o esconderlo.
-pub const WM_LEX_CURSOR: u32 = WM_APP + 0x4C58;
+pub const WM_LEX_CURSOR: u32 = WM_APP + 0x2C58;
 
 static MENU: AtomicBool = AtomicBool::new(false);
 /// Ya se aplicó en el hilo de la ventana.

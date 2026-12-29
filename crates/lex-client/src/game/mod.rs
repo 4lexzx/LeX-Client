@@ -1,6 +1,7 @@
 //! Lo que el cliente lee y cambia dentro del juego.
 
 pub mod crowd;
+pub mod effects;
 pub mod hands;
 pub mod items;
 pub mod memory;

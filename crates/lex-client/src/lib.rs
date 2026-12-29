@@ -3,6 +3,7 @@
 
 pub mod log;
 pub mod app;
+pub mod careful;
 pub mod game;
 pub mod gfx;
 pub mod hook;
@@ -23,7 +24,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HMODULE, INVALID_HANDLE_VALUE};
 use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleHandleW};
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
-use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows::core::{BOOL, HSTRING};
 
 use crate::log::guard;
@@ -80,6 +81,7 @@ fn start() {
         warning!("no se pudo leer el programa del juego");
         return;
     };
+    careful::open(dir.join("seguro.json"), format!("{} {:x}", env!("CARGO_PKG_VERSION"), image.stamp));
     let begin = std::time::Instant::now();
     let (offsets, saved) = game::offsets::Offsets::cached(&image, &dir.join("juego.json"));
     info!("funciones del juego: paquetes {}, canal {} ({} en {:?})", offsets.packs.is_some(), offsets.query.is_some(), if saved { "guardadas" } else { "buscadas" }, begin.elapsed());
@@ -95,7 +97,7 @@ fn start() {
         game::models::install(base, at);
     }
     if let Some(p) = &offsets.poses {
-        game::crowd::install(base, p);
+        game::crowd::prepare(base, p);
     }
     if let Some(h) = &offsets.hands {
         game::hands::install(base..base + image.size, h);
@@ -128,6 +130,8 @@ extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut core::f
         if game {
             std::thread::spawn(|| guard("arranque", start));
         }
+    } else if reason == DLL_PROCESS_DETACH {
+        careful::leave();
     }
     true.into()
 }
