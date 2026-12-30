@@ -4,10 +4,20 @@ LeX para el Minecraft Bedrock de Android: los módulos, el HUD, los cosméticos 
 Es un proyecto aparte: de la versión de PC solo lee lo que es común, sin cambiarlo.
 No está afiliado a Mojang ni a Microsoft.
 
+## Instalar
+
+Solo hay que descargar **LeX-Client.apk**. Hace falta Android 9 o posterior, un celular de 64 bits y tener Minecraft 1.26.71 o posterior, instalado desde Google Play.
+
+1. Abre LeX y toca **PREPARAR LEX**. Descarga LeviLauncher de su página oficial, comprueba que es el auténtico y Android te pregunta. Si pide permiso para que LeX instale apps, actívalo y vuelve; después, **Instalar**.
+2. Se abre LeviLauncher: toca **Aceptar**, que es su licencia, y luego **Confirmar**, que le pone LeX.
+3. Vuelve a LeX y toca **JUGAR**.
+
+Los dos primeros pasos son solo la primera vez. LeviLauncher es una app gratuita, de otros autores, que es la que abre Minecraft con LeX puesto.
+Si ya lo usabas con otra versión de Minecraft, elige antes en él la que tienes instalada.
+
 ## Uso
 
-Abre la app **LeX** y pulsa **JUGAR**: abre tu propio Minecraft, el de Play Store, con todo puesto.
-Por debajo lo abre LeviLauncher, que tiene que estar instalado.
+Abre la app **LeX** y pulsa **JUGAR**: abre tu propio Minecraft con todo puesto.
 Dentro del juego:
 
 - El botón con el logo de LeX abre el menú: módulos, cosméticos, perfiles y ajustes.
@@ -33,7 +43,7 @@ Los cosméticos solo los ves tú.
 | `cosmeticos` | Los cosméticos de la versión de PC, dibujados con el procesador de un celular. |
 | `sonido` | Los sonidos de combate, por AAudio. |
 | `figura` | Tu personaje vivo en la portada de la app (`libfigura.so`). |
-| `app` | La app de LeX: la portada y el botón JUGAR. |
+| `app` | La app de LeX: la portada, el botón JUGAR y lo que hace falta la primera vez. |
 | `prueba` | Un juego y un lanzador de mentira, para probar LeX sin Minecraft. |
 
 ## Compilar
@@ -44,7 +54,14 @@ Hace falta Rust con el destino `aarch64-linux-android`, el SDK de Android con su
 python hacer.py "Lo que trae esta versión."
 ```
 
-Deja en `salida/` el archivo que se abre con LeviLauncher y, en `salida/publicar/`, lo que se sube para que los celulares que ya tienen LeX reciban la versión:
+Deja en `salida/` el archivo que se abre con LeviLauncher y, en `salida/publicar/`, lo que se sube para que los celulares que ya tienen LeX reciban la versión.
+La app que descarga alguien nuevo se añade aparte, firmada siempre con la misma llave:
+
+```powershell
+python hacer.py --app <llave> <archivo con su contraseña>
+```
+
+Y para subirlo todo:
 
 ```powershell
 python hacer.py --publicar
@@ -58,5 +75,5 @@ python hacer.py --publicar
 
 ## Privacidad
 
-No hay telemetría. LeX solo se conecta a GitHub para saber si hay una versión nueva, sin decir qué celular es.
+No hay telemetría. LeX solo se conecta a GitHub, para saber si hay una versión nueva y para descargarla, sin decir qué celular es.
 Con la lista de jugadores activa, anuncia en tu red local (UDP 19190) un resumen del XUID, nunca el nombre, para que otros LeX te pongan el logo.

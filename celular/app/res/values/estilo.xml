@@ -8,15 +8,4 @@
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:colorAccent">#62BDFF</item>
     </style>
-    <style name="Aviso" parent="@android:style/Theme.Material.Dialog.Alert">
-        <item name="android:windowBackground">@drawable/aviso</item>
-        <item name="android:colorAccent">#62BDFF</item>
-        <item name="android:textColorPrimary">#FFFFFF</item>
-        <item name="android:textColorSecondary">#C3CDDE</item>
-        <item name="android:buttonBarButtonStyle">@style/AvisoBoton</item>
-    </style>
-    <style name="AvisoBoton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
-        <item name="android:textAllCaps">false</item>
-        <item name="android:textSize">15sp</item>
-    </style>
 </resources>

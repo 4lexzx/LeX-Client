@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.lexclient.launcher">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
+    <!-- Trae LeviLauncher y las versiones nuevas de esta app. Android pregunta antes de instalar nada. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Lo que hace falta para jugar: se mira si está puesto. -->
     <queries>
         <package android:name="com.mojang.minecraftpe" />
@@ -31,7 +34,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <!-- Entrega LeX a LeviLauncher, y apunta la versión que LeX dice tener al abrirse. -->
+        <!-- Entrega LeX a LeviLauncher, las apps descargadas a Android, y apunta la versión que LeX dice tener al abrirse. -->
         <provider
             android:name=".Entrega"
             android:authorities="com.lexclient.launcher"

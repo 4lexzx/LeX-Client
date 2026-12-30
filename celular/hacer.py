@@ -1,7 +1,8 @@
 """Hace LeX para el celular, listo para instalarlo y para publicarlo.
 
-    python hacer.py [novedad]…       lo deja todo en `salida/`
-    python hacer.py --publicar       sube a GitHub lo que hay en `salida/publicar/`
+    python hacer.py [novedad]…                        lo deja todo en `salida/`
+    python hacer.py --app <llave> <contraseña>        añade la app de LeX, firmada con esa llave
+    python hacer.py --publicar                        sube a GitHub lo que hay en `salida/publicar/`
 
 En `salida/` queda:
 
@@ -11,7 +12,13 @@ En `salida/` queda:
 
 Cada novedad es una frase corta: son las que se leen en el celular al actualizar. Antes de
 publicar hay que subir el número de versión en `Cargo.toml`: a quien ya la tenga no se le ofrece.
+
+La app (`LeX-Client.apk`) es lo que descarga alguien nuevo: ella sola trae lo que falta. Se firma
+siempre con la misma llave: Android no deja actualizar una app firmada con otra. `contraseña` es el
+archivo que la tiene escrita. Ninguno de los dos se guarda con el código.
 """
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -68,6 +75,17 @@ def make(news):
     subprocess.run(["cargo", "run", "-p", "lex", "--example", "instalable", "--", made / "liblex.so", OUT / "LeX-Client.mcmod", "-", *news], cwd=HERE, check=True)
 
 
+def with_app(keys, password):
+    ready = OUT / "publicar"
+    app, news = ready / "LeX-Client.apk", ready / "novedades.json"
+    subprocess.run([sys.executable, HERE / "app" / "hacer.py", OUT / "LeX-Client.mcmod", OUT / "libfigura.so", app, keys, password], cwd=HERE, check=True)
+    list_ = json.loads(news.read_text(encoding="utf-8"))
+    data = app.read_bytes()
+    # Así la app sabe que hay otra más nueva, y que la que descarga es esta.
+    list_["app"] = {"version": list_["version"], "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    news.write_text(json.dumps(list_, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def publish():
     ready = OUT / "publicar"
     # La lista, la última: hasta que está, nadie ve que hay algo nuevo.
@@ -80,4 +98,10 @@ def publish():
 
 
 if __name__ == "__main__":
-    publish() if sys.argv[1:] == ["--publicar"] else make(sys.argv[1:])
+    match sys.argv[1:]:
+        case ["--publicar"]:
+            publish()
+        case ["--app", keys, password]:
+            with_app(Path(keys).resolve(), Path(password).resolve())
+        case news:
+            make(news)

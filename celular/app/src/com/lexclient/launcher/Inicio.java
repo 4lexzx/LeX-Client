@@ -1,7 +1,6 @@
 package com.lexclient.launcher;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -26,16 +25,39 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+
 /** La portada de LeX: abre Minecraft con LeX puesto, de un toque. */
 public final class Inicio extends Activity {
     private static final String GAME = "com.mojang.minecraftpe";
+    /** El más viejo con el que va LeX, como en su manifest.json. */
+    private static final String OLDEST = "1.26.71";
     /** La app que carga LeX dentro del juego. */
     private static final String HOST = Entrega.HOST;
-    private static final String HOST_PAGE = "https://github.com/LiteLDev/LeviLauncher-Android/releases/latest";
+    /** Tal como la publican sus autores, en la versión que se ha probado. Si hay otra, avisa ella misma. */
+    private static final Descarga HOST_APP = new Descarga("LeviLauncher.apk",
+            "https://github.com/LiteLDev/LeviLauncher-Android/releases/download/v1.7.8/LeviLauncher-v1.7.8-release.apk",
+            36_271_770, "d73f95e3bf06e6c97e508a1de4780f8776ee816af5610a7b40a13013aaa593d0");
     /** Donde se publica LeX para celular. */
-    private static final String PAGE = "https://github.com/4lexzx/LeX-Client/releases/tag/celular";
+    private static final String WHERE = "https://github.com/4lexzx/LeX-Client/releases/download/celular/";
+    private static final String APP = "LeX-Client.apk";
+    /** Lo que falta para jugar, en orden. */
+    private static final int GAME_STEP = 1, HOST_STEP = 2, LEX_STEP = 3, READY = 4;
+    private static final String[] STEPS = {"Minecraft", "LeviLauncher", "LeX"};
+    private static final int INSTALL = 7;
 
-    private TextView play, state, renew;
+    /** La versión nueva de esta app, si la hay, y la última de LeX que ha salido. */
+    private static Descarga update;
+    private static String latest;
+    private static boolean looked;
+
+    private TextView play, state, again, host, sure, renew;
+    private LinearLayout steps;
+    /** Lo que ha ido mal en la última descarga. */
+    private String trouble;
     /** El personaje, y el fondo que lo tapa hasta que está listo. */
     private Personaje hero;
     private View night;
@@ -80,8 +102,19 @@ public final class Inicio extends Activity {
         name.addView(title);
         side.addView(name);
         TextView about = text("Tu Minecraft con cosméticos, módulos y overlays", 14.5f, plain, 0xFFA9B4C8);
-        about.setPadding(dp(2), dp(10), 0, dp(26));
+        about.setPadding(dp(2), dp(10), 0, dp(24));
         side.addView(about);
+
+        steps = new LinearLayout(this);
+        for (String ignored : STEPS) {
+            TextView one = text("", 13, plain, Color.WHITE);
+            one.setGravity(Gravity.CENTER);
+            one.setPadding(dp(13), 0, dp(13), 0);
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+            at.setMargins(0, 0, dp(8), dp(14));
+            steps.addView(one, at);
+        }
+        side.addView(steps);
 
         play = text("JUGAR", 21, bold, Color.WHITE);
         play.setGravity(Gravity.CENTER);
@@ -99,11 +132,10 @@ public final class Inicio extends Activity {
         side.addView(state);
 
         LinearLayout more = new LinearLayout(this);
-        more.addView(small("Instalar LeX", v -> deliver()));
-        more.addView(small("LeviLauncher", v -> openHost()));
-        renew = small("Actualizar la app", v -> open(new Intent(Intent.ACTION_VIEW, Uri.parse(PAGE))));
-        renew.setVisibility(View.GONE);
-        more.addView(renew);
+        more.addView(again = small("Instalar LeX", v -> deliver()));
+        more.addView(host = small("LeviLauncher", v -> openHost()));
+        more.addView(sure = small("Ya lo tengo puesto", v -> launch()));
+        more.addView(renew = small("Actualizar la app", v -> fetch(update)));
         side.addView(more);
         setContentView(root);
         // Si el sistema la había cerrado mientras se jugaba, la vuelta llega por aquí.
@@ -161,6 +193,7 @@ public final class Inicio extends Activity {
         Entrega.arrived = () -> runOnUiThread(this::dress);
         if (hero != null) hero.onResume();
         dress();
+        look();
     }
 
     @Override
@@ -216,32 +249,149 @@ public final class Inicio extends Activity {
         }
     }
 
-    /** Lo que falta para jugar, si falta algo. */
+    /** Por dónde se va: lo primero que falta, o ya nada. */
+    private int step() {
+        String game = version(GAME);
+        if (game == null || newer(OLDEST, game)) return GAME_STEP;
+        if (version(HOST) == null) return HOST_STEP;
+        boolean opening = SystemClock.elapsedRealtime() - started < 8_000;
+        return opening || Entrega.opened(this) != null || Entrega.reads(this) > 1 ? READY : LEX_STEP;
+    }
+
+    private void say(String button, String about) {
+        play.setText(button);
+        state.setText(about);
+    }
+
+    private static void see(View what, boolean yes) {
+        what.setVisibility(yes ? View.VISIBLE : View.GONE);
+    }
+
+    /** Lo que toca ahora. El botón grande siempre hace lo siguiente que falta. */
     private void show() {
-        String game = version(GAME), host = version(HOST), lex = Entrega.opened(this);
+        String game = version(GAME), lex = Entrega.opened(this);
         boolean playing = Entrega.playing(this);
+        int step = step();
+        see(steps, step != READY);
+        for (int i = 0; i < STEPS.length; i++) {
+            TextView one = (TextView) steps.getChildAt(i);
+            boolean past = i + 1 < step, now = i + 1 == step;
+            one.setText((past ? "✓" : i + 1) + "  " + STEPS[i]);
+            one.setTextColor(past ? 0xFF86DDAE : now ? Color.WHITE : 0xFF7E8BA3);
+            GradientDrawable shape = new GradientDrawable();
+            shape.setColor(now ? 0x554BA3E3 : 0x14FFFFFF);
+            shape.setCornerRadius(dp(10));
+            one.setBackground(shape);
+        }
+        see(again, step == READY);
+        see(host, step == READY);
+        see(sure, step == LEX_STEP);
+        see(renew, update != null && step == READY);
+        if (update != null) renew.setText(update.done() < 0 ? "Actualizar la app (" + update.size() + ")" : "Descargando… " + update.done() + " %");
+        if (step > HOST_STEP) Descarga.forget(getCacheDir(), HOST_APP.name);
+        boolean bringing = HOST_APP.done() >= 0 || update != null && update.done() >= 0;
+        // Cuánto falta para mirar otra vez cómo va, si algo está cambiando.
+        int soon = bringing ? 300 : 0;
         play.setEnabled(true);
-        if (game == null) {
-            play.setText("INSTALAR MINECRAFT");
-            state.setText("Hace falta tener Minecraft instalado desde Google Play");
-        } else if (host == null) {
-            play.setText("INSTALAR LEVILAUNCHER");
-            state.setText("LeX entra en el juego con LeviLauncher, una app gratuita. Se instala una vez");
+        if (step == GAME_STEP && game == null) {
+            say("INSTALAR MINECRAFT", "Primero hace falta tu Minecraft, el de Google Play");
+        } else if (step == GAME_STEP) {
+            say("ACTUALIZAR MINECRAFT", "LeX va con Minecraft " + OLDEST + " o posterior, y tú tienes el " + game);
+        } else if (step == HOST_STEP && HOST_APP.done() >= 0) {
+            say("DESCARGANDO… " + HOST_APP.done() + " %", "Quédate aquí mientras baja de su página oficial.\nDespués Android te preguntará: permítelo y toca Instalar");
+            play.setEnabled(false);
+        } else if (step == HOST_STEP && HOST_APP.ready(getCacheDir())) {
+            say("INSTALAR", "Ya está descargado. Si Android pide permiso para que LeX\ninstale apps, actívalo, vuelve y toca Instalar");
+        } else if (step == HOST_STEP) {
+            say("PREPARAR LEX", trouble != null ? trouble + ". Toca para seguir por donde iba"
+                    : "Pone LeviLauncher, la app gratuita con la que LeX abre Minecraft.\nSolo se hace la primera vez (" + HOST_APP.size() + ")");
+        } else if (step == LEX_STEP) {
+            say("PONER LEX", Entrega.reads(this) == 0 ? "Último paso: en LeviLauncher toca Aceptar y Confirmar, y vuelve aquí"
+                    : "Falta tocar Confirmar en LeviLauncher.\nSi ya lo hiciste, toca «Ya lo tengo puesto»");
+        } else if (lex == null && SystemClock.elapsedRealtime() - Entrega.read < 8_000) {
+            // Con el juego abierto a medio copiar, LeX no entraría.
+            say("PONIENDO LEX…", "LeviLauncher lo está guardando: es un momento");
+            play.setEnabled(false);
+            soon = 500;
         } else if (playing && SystemClock.elapsedRealtime() < closing) {
             play.setText("CERRANDO…");
             play.setEnabled(false);
-            play.postDelayed(this::show, 250);
+            soon = 250;
         } else if (!playing && SystemClock.elapsedRealtime() - started < 8_000) {
             play.setText("ABRIENDO…");
             play.setEnabled(false);
-            play.postDelayed(this::show, 700);
+            soon = 700;
         } else {
             if (hero != null) Personaje.corre(false);
             play.setText(playing ? "VOLVER AL JUEGO" : "JUGAR");
-            state.setText("Minecraft " + game + (lex == null ? "" : "  ·  LeX " + lex));
+            boolean behind = lex != null && latest != null && newer(latest, lex);
+            state.setText(lex == null ? "Ya está todo. La primera vez Minecraft tarda más en abrir"
+                    : "Minecraft " + game + "  ·  LeX " + lex + (behind ? "  ·  ya salió la " + latest : ""));
         }
-        // LeX se actualiza solo dentro del juego; esta app no, y ha de conocer los cosméticos nuevos.
-        renew.setVisibility(lex != null && newer(lex, version(getPackageName())) ? View.VISIBLE : View.GONE);
+        play.setKeepScreenOn(bringing);
+        play.removeCallbacks(refresh);
+        if (soon > 0) play.postDelayed(refresh, soon);
+    }
+
+    private final Runnable refresh = this::show;
+
+    /** Mira si hay algo nuevo. LeX se actualiza él solo dentro del juego; esta app, con su botón. */
+    private void look() {
+        if (looked) return;
+        looked = true;
+        new Thread(() -> {
+            try {
+                JSONObject list = new JSONObject(Descarga.text(WHERE + "novedades.json"));
+                latest = list.getString("version");
+                JSONObject app = list.optJSONObject("app");
+                if (app != null && newer(app.getString("version"), version(getPackageName()))) {
+                    update = new Descarga(APP, WHERE + APP, app.getLong("bytes"), app.getString("sha256"));
+                } else {
+                    Descarga.forget(getCacheDir(), APP);
+                }
+                runOnUiThread(this::show);
+            } catch (IOException | JSONException e) {
+                // Sin conexión no hay nada que contar: se mira otra vez al volver.
+                looked = false;
+            }
+        }, "lex-novedades").start();
+    }
+
+    /** Trae una app y se la da a Android, que pregunta antes de instalarla. */
+    private void fetch(Descarga app) {
+        if (app.ready(getCacheDir())) {
+            install(app);
+            return;
+        }
+        trouble = null;
+        app.start(getCacheDir(), bad -> runOnUiThread(() -> {
+            trouble = bad;
+            if (bad != null && app != HOST_APP) Toast.makeText(this, bad + ".", Toast.LENGTH_LONG).show();
+            show();
+            if (bad == null && front) install(app);
+        }));
+        show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void install(Descarga app) {
+        Intent what = new Intent(Intent.ACTION_INSTALL_PACKAGE)
+                .setDataAndType(Entrega.app(app.name), Entrega.APP_TYPE)
+                // Al terminar vuelve aquí, sin preguntar si se quiere abrir.
+                .putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(what, INSTALL);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, "Este celular no deja instalar apps desde LeX.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int what, int how, Intent more) {
+        super.onActivityResult(what, how, more);
+        // Con LeviLauncher puesto, lo siguiente es darle LeX.
+        if (what == INSTALL && step() == LEX_STEP) deliver();
     }
 
     /** Si una versión va después de otra: 0.10.0 es más nueva que 0.9.2. */
@@ -263,23 +413,21 @@ public final class Inicio extends Activity {
     }
 
     private void play() {
-        if (version(GAME) == null) {
-            open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + GAME)));
-        } else if (version(HOST) == null) {
-            open(new Intent(Intent.ACTION_VIEW, Uri.parse(HOST_PAGE)));
-        } else if (Entrega.playing(this)) {
-            // Minecraft se cierra si lo abren dos veces: esta entrada solo lo trae delante.
-            open(new Intent(Intent.ACTION_VIEW).setClassName(HOST, HOST + ".ui.activities.IntentHandler"));
-        } else if (Entrega.opened(this) == null) {
-            // Aún no se ha abierto nunca con LeX: puede que falte ponerlo.
-            new AlertDialog.Builder(this, R.style.Aviso)
-                    .setTitle("¿Primera vez con LeX?")
-                    .setMessage("Instálalo y, cuando LeviLauncher te lo pregunte, confirma. Después vuelve aquí y pulsa JUGAR.")
-                    .setPositiveButton("Instalar LeX", (d, w) -> deliver())
-                    .setNegativeButton("Ya lo tengo, jugar", (d, w) -> launch())
-                    .show();
-        } else {
-            launch();
+        switch (step()) {
+            case GAME_STEP:
+                open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + GAME)));
+                break;
+            case HOST_STEP:
+                Entrega.gone(this);
+                fetch(HOST_APP);
+                break;
+            case LEX_STEP:
+                deliver();
+                break;
+            default:
+                // Minecraft se cierra si lo abren dos veces: con él abierto, esta entrada solo lo trae delante.
+                if (Entrega.playing(this)) open(new Intent(Intent.ACTION_VIEW).setClassName(HOST, HOST + ".ui.activities.IntentHandler"));
+                else launch();
         }
     }
 
@@ -303,14 +451,11 @@ public final class Inicio extends Activity {
 
     /** Le pasa LeX a LeviLauncher, que pregunta antes de ponerlo. */
     private void deliver() {
-        if (version(HOST) == null) {
-            play();
-            return;
-        }
         if (Entrega.playing(this)) {
             Toast.makeText(this, "Primero cierra el juego.", Toast.LENGTH_LONG).show();
             return;
         }
+        Entrega.delivering(this);
         open(new Intent(Intent.ACTION_VIEW)
                 .setDataAndType(Entrega.LEX_URI, "application/octet-stream")
                 .setClassName(HOST, HOST + ".ui.activities.IntentHandler")
@@ -318,8 +463,8 @@ public final class Inicio extends Activity {
     }
 
     private void openHost() {
-        Intent host = getPackageManager().getLaunchIntentForPackage(HOST);
-        open(host != null ? host : new Intent(Intent.ACTION_VIEW, Uri.parse(HOST_PAGE)));
+        Intent menu = getPackageManager().getLaunchIntentForPackage(HOST);
+        if (menu != null) open(menu);
     }
 
     private void open(Intent what) {

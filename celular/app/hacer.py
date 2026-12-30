@@ -1,9 +1,10 @@
 """Hace la app de LeX para el celular: su icono, su portada y el botón JUGAR.
 
-    python hacer.py <LeX-Client.mcmod> <libfigura.so> <salida.apk> <almacén de claves> [contraseña]
+    python hacer.py <LeX-Client.mcmod> <libfigura.so> <salida.apk> <llave> [contraseña]
 
 `libfigura.so` es la caja `figura`, que dibuja al personaje. Dentro va LeX, listo para ponerlo. Se
-firma siempre con el mismo almacén de claves: Android no deja actualizar una app firmada con otro.
+firma siempre con la misma llave: Android no deja actualizar una app firmada con otra. La
+contraseña puede ser el archivo donde está escrita.
 """
 import os
 import re
@@ -34,6 +35,8 @@ def main():
     lex, figure, out, keys, *rest = sys.argv[1:]
     version = re.search(r'^version = "([\d.]+)"', (HERE.parent / "Cargo.toml").read_text(encoding="utf-8"), re.M).group(1)
     major, minor, patch = (int(n) for n in version.split("."))
+    password = rest[0] if rest else "android"
+    password = f"file:{password}" if Path(password).is_file() else f"pass:{password}"
     tools, android = newest(SDK / "build-tools"), SDK / "platforms" / "android-36" / "android.jar"
     with tempfile.TemporaryDirectory() as temp:
         t = Path(temp)
@@ -56,7 +59,7 @@ def main():
             # Y la biblioteca igual: el sistema la usa desde dentro de la app.
             apk.write(figure, "lib/arm64-v8a/libfigura.so", zipfile.ZIP_STORED)
         run(tools / "zipalign.exe", "-f", "-P", "16", "4", t / "a.apk", t / "b.apk")
-        run(tools / "apksigner.bat", "sign", "--ks", keys, "--ks-pass", f"pass:{rest[0] if rest else 'android'}", "--out", t / "c.apk", t / "b.apk")
+        run(tools / "apksigner.bat", "sign", "--ks", keys, "--ks-pass", password, "--out", t / "c.apk", t / "b.apk")
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         shutil.move(t / "c.apk", out)
     print(out, round(os.path.getsize(out) / 1e6, 1), "MB", version)
