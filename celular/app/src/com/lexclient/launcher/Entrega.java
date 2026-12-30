@@ -10,9 +10,12 @@ import android.database.MatrixCursor;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -186,13 +189,20 @@ public final class Entrega extends ContentProvider {
         if (!LEX_URI.equals(uri)) throw new FileNotFoundException();
         try {
             if (fromGame()) {
-                store(getContext()).edit().putInt(READS, reads(getContext()) + 1).apply();
+                int reads = reads(getContext()) + 1;
+                store(getContext()).edit().putInt(READS, reads).apply();
                 read = SystemClock.elapsedRealtime();
+                // La primera vez no se sabe que hay que volver.
+                if (reads == 2 && opened(getContext()) == null) new Handler(Looper.getMainLooper()).postDelayed(this::remind, 3_500);
             }
             return getContext().getAssets().openFd(LEX);
         } catch (IOException e) {
             throw new FileNotFoundException(e.getMessage());
         }
+    }
+
+    private void remind() {
+        Toast.makeText(getContext(), "Cuando termine, vuelve a LeX y toca JUGAR.", Toast.LENGTH_LONG).show();
     }
 
     /** Lo que pesa LeX. */

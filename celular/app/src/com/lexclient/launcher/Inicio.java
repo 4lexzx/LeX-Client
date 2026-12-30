@@ -13,6 +13,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -119,6 +120,10 @@ public final class Inicio extends Activity {
         play = text("JUGAR", 21, bold, Color.WHITE);
         play.setGravity(Gravity.CENTER);
         play.setLetterSpacing(0.06f);
+        // Los textos largos se encogen para caber en una línea.
+        play.setPadding(dp(18), 0, dp(18), 0);
+        play.setMaxLines(1);
+        play.setAutoSizeTextTypeUniformWithConfiguration(13, 21, 1, TypedValue.COMPLEX_UNIT_SP);
         GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xFF4BA3E3, 0xFF2F7FC4});
         shape.setCornerRadius(dp(18));
         play.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), shape, null));
@@ -456,6 +461,8 @@ public final class Inicio extends Activity {
             return;
         }
         Entrega.delivering(this);
+        // Se lee encima de LeviLauncher, mientras pregunta.
+        if (Entrega.opened(this) == null) Toast.makeText(this, "Toca Aceptar y Confirmar. Después vuelve a LeX.", Toast.LENGTH_LONG).show();
         open(new Intent(Intent.ACTION_VIEW)
                 .setDataAndType(Entrega.LEX_URI, "application/octet-stream")
                 .setClassName(HOST, HOST + ".ui.activities.IntentHandler")

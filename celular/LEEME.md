@@ -9,7 +9,7 @@ No está afiliado a Mojang ni a Microsoft.
 Solo hay que descargar [**LeX-Client.apk**](https://github.com/4lexzx/LeX-Client/releases/download/celular/LeX-Client.apk). Hace falta Android 9 o posterior, un celular de 64 bits y tener Minecraft 1.26.71 o posterior, instalado desde Google Play.
 
 1. Abre LeX y toca **PREPARAR LEX**. Descarga LeviLauncher de su página oficial, comprueba que es el auténtico y Android te pregunta. Si pide permiso para que LeX instale apps, actívalo y vuelve; después, **Instalar**.
-2. Se abre LeviLauncher: toca **Aceptar**, que es su licencia, y luego **Confirmar**, que le pone LeX.
+2. Se abre LeviLauncher: toca **Aceptar**, que es su licencia, y luego **Confirmar**, que le pone LeX. Si antes Google pregunta por un perfil de Play Juegos, no hace falta: **Cancelar**.
 3. Vuelve a LeX y toca **JUGAR**.
 
 Los dos primeros pasos son solo la primera vez. LeviLauncher es una app gratuita, de otros autores, que es la que abre Minecraft con LeX puesto.
