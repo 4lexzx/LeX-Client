@@ -6,7 +6,7 @@ No está afiliado a Mojang ni a Microsoft.
 
 ## Instalar
 
-Solo hay que descargar **LeX-Client.apk**. Hace falta Android 9 o posterior, un celular de 64 bits y tener Minecraft 1.26.71 o posterior, instalado desde Google Play.
+Solo hay que descargar [**LeX-Client.apk**](https://github.com/4lexzx/LeX-Client/releases/download/celular/LeX-Client.apk). Hace falta Android 9 o posterior, un celular de 64 bits y tener Minecraft 1.26.71 o posterior, instalado desde Google Play.
 
 1. Abre LeX y toca **PREPARAR LEX**. Descarga LeviLauncher de su página oficial, comprueba que es el auténtico y Android te pregunta. Si pide permiso para que LeX instale apps, actívalo y vuelve; después, **Instalar**.
 2. Se abre LeviLauncher: toca **Aceptar**, que es su licencia, y luego **Confirmar**, que le pone LeX.
@@ -55,7 +55,7 @@ python hacer.py "Lo que trae esta versión."
 ```
 
 Deja en `salida/` el archivo que se abre con LeviLauncher y, en `salida/publicar/`, lo que se sube para que los celulares que ya tienen LeX reciban la versión.
-La app que descarga alguien nuevo se añade aparte, firmada siempre con la misma llave:
+La app que descarga alguien nuevo se añade aparte, firmada siempre con la misma llave. La de LeX no está en este repositorio; la huella SHA-256 de su certificado es `be87973ee9b569778c5d3eb1315d1b4f95e68f8933c78c53cc45fcdcfe4204f9`.
 
 ```powershell
 python hacer.py --app <llave> <archivo con su contraseña>
