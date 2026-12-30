@@ -1,0 +1,59 @@
+<!doctype html><meta charset="utf-8"><title>Figura</title>
+<style>body{margin:0;background:#000;color:#fff;font:14px sans-serif}</style><canvas id="c"></canvas><pre id="e"></pre>
+<script>
+/*DATOS*/
+const say = t => document.getElementById("e").textContent += t + "\n";
+const bytes = h => Uint8Array.from(h.match(/../g), b => parseInt(b, 16));
+const canvas = document.getElementById("c"); [canvas.width, canvas.height] = SIZE;
+const g = canvas.getContext("webgl2", {antialias: true, preserveDrawingBuffer: true});
+function program([v, f]) {
+  const p = g.createProgram();
+  for (const [k, s] of [[g.VERTEX_SHADER, v], [g.FRAGMENT_SHADER, f]]) {
+    const o = g.createShader(k); g.shaderSource(o, s); g.compileShader(o);
+    if (!g.getShaderParameter(o, g.COMPILE_STATUS)) say(g.getShaderInfoLog(o));
+    g.attachShader(p, o);
+  }
+  g.linkProgram(p); if (!g.getProgramParameter(p, g.LINK_STATUS)) say(g.getProgramInfoLog(p));
+  return p;
+}
+const [paint, shade, back, dots] = [PAINT, SHADE, BACK, DOTS].map(program);
+function list(data, parts, quads) {
+  const a = g.createVertexArray(); g.bindVertexArray(a);
+  g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, data, g.STATIC_DRAW);
+  let from = 0; const step = parts.reduce((a, b) => a + b) * 4;
+  parts.forEach((n, i) => { g.enableVertexAttribArray(i); g.vertexAttribPointer(i, n, g.FLOAT, false, step, from); from += n * 4; });
+  const index = new Uint32Array(quads * 6); for (let i = 0; i < quads; i++) index.set([0, 1, 2, 0, 2, 3].map(k => i * 4 + k), i * 6);
+  g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ELEMENT_ARRAY_BUFFER, index, g.STATIC_DRAW);
+  return a;
+}
+function picture(source) {
+  const t = g.createTexture(); g.bindTexture(g.TEXTURE_2D, t);
+  g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, g.RGBA, g.UNSIGNED_BYTE, source);
+  for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.NEAREST], [g.TEXTURE_MAG_FILTER, g.NEAREST], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v);
+  return t;
+}
+(async () => {
+  const art = await Promise.all(ART.map(async h => picture(await createImageBitmap(new Blob([bytes(h)], {type: "image/png"}), {premultiplyAlpha: "none", colorSpaceConversion: "none"}))));
+  const night = new OffscreenCanvas(...SIZE), n = night.getContext("2d"), s = n.createLinearGradient(0, 0, SIZE[0] * .35, SIZE[1]);
+  s.addColorStop(0, "#0B0E15"); s.addColorStop(1, "#16203A"); n.fillStyle = s; n.fillRect(0, 0, ...SIZE);
+  const sky = picture(night);
+  g.viewport(0, 0, ...SIZE); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT); g.disable(g.DEPTH_TEST); g.disable(g.BLEND);
+  g.bindTexture(g.TEXTURE_2D, sky); g.useProgram(back); g.bindVertexArray(null); g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+  g.enable(g.BLEND); g.useProgram(shade); g.blendFunc(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA);
+  g.uniformMatrix4fv(g.getUniformLocation(shade, "eye"), false, EYE);
+  for (const s of SHADES) { g.uniform4f(g.getUniformLocation(shade, "spot"), ...s); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); }
+  g.disable(g.BLEND); g.enable(g.DEPTH_TEST); g.useProgram(paint);
+  g.uniformBlockBinding(paint, g.getUniformBlockIndex(paint, "Bones"), 0);
+  g.uniformMatrix4fv(g.getUniformLocation(paint, "eye"), false, EYE);
+  const total = COUNTS.reduce((a, b) => a + b); g.bindVertexArray(list(bytes(POINTS), [3, 2, 3, 2], total));
+  const bones = g.createBuffer(); g.bindBuffer(g.UNIFORM_BUFFER, bones); g.bufferData(g.UNIFORM_BUFFER, bytes(BONES), g.STREAM_DRAW);
+  let first = 0;
+  COUNTS.forEach((n, i) => { g.bindBufferRange(g.UNIFORM_BUFFER, 0, bones, i * ROOM, ROOM); g.bindTexture(g.TEXTURE_2D, art[i]); g.drawElements(g.TRIANGLES, n * 6, g.UNSIGNED_INT, first * 24); first += n; });
+  g.disable(g.DEPTH_TEST); g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE); g.useProgram(dots);
+  const all = LIGHTS.flatMap(([x, y, h, l]) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].flatMap(([a, b]) => [(x + a * h) * 2 / SIZE[0] - 1, 1 - (y + b * h) * 2 / SIZE[1], l]));
+  g.bindVertexArray(list(new Float32Array(all), [3], LIGHTS.length)); g.drawElements(g.TRIANGLES, LIGHTS.length * 6, g.UNSIGNED_INT, 0);
+  const e = g.getError(); if (e) say("error " + e);
+  document.title = "listo";
+})().catch(e => say(e));
+</script>

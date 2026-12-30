@@ -1,0 +1,7 @@
+[package]
+name = "lex-sound"
+description = "Sonidos de combate en el celular, sacados por AAudio"
+# Distinta de la de PC para que no se confundan.
+version = "0.8.1-celular"
+edition.workspace = true
+publish.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "lex-cosmetics"
+description = "Los cosméticos de LeX, dibujados con el procesador de un celular"
+# Distinta de la de PC para que no se confundan.
+version = "0.8.1-celular"
+edition.workspace = true
+publish.workspace = true
+
+# Las mismas que la de PC: ocupa su sitio en todo lo que se compila aquí.
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+png = "0.18"

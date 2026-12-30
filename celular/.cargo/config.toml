@@ -1,0 +1,3 @@
+# En lo que se compila aquí, estas dos ocupan el sitio de las de PC y se usan igual:
+# el sonido sale por Android y los cosméticos se dibujan con el procesador del celular.
+paths = ["sonido", "cosmeticos"]

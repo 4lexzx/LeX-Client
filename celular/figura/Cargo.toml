@@ -1,0 +1,19 @@
+[package]
+name = "figura"
+description = "Tu personaje, vivo, en la portada de la app de LeX"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Cuenta lo que cuesta cada imagen (nunca en una versión publicada).
+dev = []
+
+[dependencies]
+lex-cosmetics = { path = "../../crates/lex-cosmetics" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

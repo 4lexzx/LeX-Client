@@ -1,0 +1,14 @@
+# Una aplicación pequeña que hace de Minecraft y de lanzador, para probar LeX en
+# cualquier Android. No va con LeX.
+[workspace]
+members = ["juego", "lanzador"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[profile.dev]
+opt-level = 1
+panic = "abort"

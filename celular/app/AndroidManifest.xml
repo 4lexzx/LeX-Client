@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.lexclient.launcher">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
+    <!-- Lo que hace falta para jugar: se mira si está puesto. -->
+    <queries>
+        <package android:name="com.mojang.minecraftpe" />
+        <package android:name="org.levimc.launcher" />
+    </queries>
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <application
+        android:allowBackup="false"
+        android:appCategory="game"
+        android:extractNativeLibs="false"
+        android:icon="@mipmap/icono"
+        android:label="LeX Client"
+        android:theme="@style/Lex">
+        <activity
+            android:name=".Inicio"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- LeX vuelve aquí al cerrarse el juego: sin decirlo, Android 13 no lo deja pasar. -->
+            <intent-filter>
+                <action android:name="com.lexclient.launcher.VUELTA" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- Entrega LeX a LeviLauncher, y apunta la versión que LeX dice tener al abrirse. -->
+        <provider
+            android:name=".Entrega"
+            android:authorities="com.lexclient.launcher"
+            android:exported="true"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

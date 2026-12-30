@@ -1,0 +1,29 @@
+# LeX Client para el Minecraft Bedrock de celular. Es un proyecto aparte: de la
+# versión de PC solo lee lo que es común (cosméticos, módulos, HUD y menú).
+[workspace]
+resolver = "3"
+members = ["lex", "sonido", "cosmeticos", "figura"]
+
+[workspace.package]
+version = "0.8.3"
+edition = "2024"
+publish = false
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package.lex-cosmetics]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+# LeX vive dentro del juego: un fallo propio se captura, no lo cierra.
+panic = "unwind"
