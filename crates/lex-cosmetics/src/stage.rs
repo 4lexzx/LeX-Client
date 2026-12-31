@@ -11,7 +11,7 @@ use crate::draw::{Canvas, Figure, Quad, Scene, Sprite, View};
 use crate::model::{Face, Model, Moves, Picture, Rgba, Sheet, V3};
 use crate::molang::{Names, Script, Values};
 use crate::paint::{brush, rgb};
-use crate::pets::brain::{self, Sight};
+use crate::pets::brain::{self, Mood, Sight};
 use crate::paint;
 use crate::pets::rig::{COUNT, PIXELS, Puppet, X, Y, YAW, Z};
 use crate::sparks::{art::ATLAS, show::Show};
@@ -487,7 +487,7 @@ impl Stage {
         let (sin, cos) = self.facing.to_radians().sin_cos();
         let mut middle = [0.0; 3];
         if let Some(f) = &mut self.friend {
-            f.puppet.step(&Sight { dt, step: [-sin * d.speed * dt, 0.0, cos * d.speed * dt], body: self.facing, ground: !d.air && !d.swim, sneak: d.sneak, ..Default::default() });
+            f.puppet.step(&Sight { dt, step: [-sin * d.speed * dt, 0.0, cos * d.speed * dt], body: self.facing, ground: !d.air && !d.swim, sneak: d.sneak, mood: if d == Doing::default() { Mood::Free } else { Mood::Busy }, ..Default::default() });
             for (i, at) in f.places.iter().enumerate() {
                 let still = f.alone && matches!(i, X | Y | Z | YAW);
                 self.values.set(*at, if still { 0.0 } else { f.puppet.shown[i] });

@@ -12,7 +12,7 @@ use crate::hook::scan::{self, Image};
 use crate::hook::x86;
 
 /// Sube cuando cambia la forma de buscar, para descartar lo guardado.
-const REVISION: u32 = 14;
+const REVISION: u32 = 15;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offsets {
@@ -131,6 +131,8 @@ pub struct Held {
     pub calls: [u32; 2],
     /// Quien lo dibuja, tanto con tus ojos como desde fuera.
     pub flat: u32,
+    /// Quien dibuja con tus ojos, manos incluidas.
+    pub eyes: u32,
 }
 
 /// Cómo dibuja el juego el borde del bloque al que apuntas.
@@ -415,7 +417,7 @@ fn find_held(image: &Image) -> Option<Held> {
     let mut found = ours.iter().filter(|c| c.0 > site).filter_map(|right| {
         let inside = calls(&image.function(right.1)?);
         let has = |to: u32| inside.iter().any(|c| c.1 == to);
-        left.iter().find(|[asks, draws]| has(asks.1) && has(draws.1)).map(|[_, draws]| Held { calls: [right.0, draws.0], flat: right.1 })
+        left.iter().find(|[asks, draws]| has(asks.1) && has(draws.1)).map(|[_, draws]| Held { calls: [right.0, draws.0], flat: right.1, eyes: f.start })
     });
     let one = found.next()?;
     found.next().is_none().then_some(one)

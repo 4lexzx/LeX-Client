@@ -109,6 +109,6 @@ fn black_hole() -> Model {
     m
 }
 
-const COSMIC: &[(Act, f32)] = &[(Act::Roar, 1.0), (Act::Loop, 0.8), (Act::Flutter, 0.9), (Act::Circle, 1.0)];
+const COSMIC: &[(Act, f32)] = &[(Act::Roar, 1.2), (Act::Flutter, 0.9)];
 
 pub static ALL: [Pet; 1] = [pet("pet-blackhole", "Agujero Negro", shines(temper(Nature::Flyer, COSMIC, 1.2, 1.25, 0.19), Star::Burst, 24.0), Rig::Spirit(VOID), black_hole)];

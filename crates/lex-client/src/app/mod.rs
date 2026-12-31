@@ -30,7 +30,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::info;
 use crate::game::world::{self, Event};
-use crate::game::{effects, hands, held, items, molang, offsets, options, outline, packs, players, sounds, swirls, view, wardrobe, weapons};
+use crate::game::{effects, hands, held, items, molang, offsets, options, outline, packs, pet, players, sounds, swirls, view, wardrobe, weapons};
 use crate::input::{ESCAPE, Input, LBUTTON, RBUTTON, RETURN, gameinput, window};
 #[cfg(feature = "dev")]
 use crate::warning;
@@ -63,6 +63,8 @@ struct Toast {
     at: f64,
 }
 
+/// Lo que abarca de arriba abajo la lente con la que el juego dibuja tu mano. Medido.
+const HAND_FOV: f32 = 70.0;
 /// El cartel de cada jugador va a esta altura sobre sus ojos, en bloques.
 const ABOVE: f32 = 0.775;
 /// Lo que sube tu nombre para no caer sobre unos cuernos o un sombrero alto. El
@@ -653,11 +655,14 @@ impl App {
     }
 
     fn watch_world(&mut self, input: &Input, playing: bool, now: f64) {
-        let click = playing && input.pressed(LBUTTON);
+        let (click, busy) = (playing && input.pressed(LBUTTON), playing && input.busy());
         world::glance();
         let events = world::with(|w| {
             if click {
                 w.click(now, input.clicks);
+            }
+            if busy {
+                w.stir(now);
             }
             w.tick(now);
             std::mem::take(&mut w.events)
@@ -685,7 +690,10 @@ impl App {
         let pixel = |fov: f32| 2.0 * (fov.clamp(5.0, 170.0) / 2.0).to_radians().tan() / self.size[1].max(1) as f32;
         let fov = options::get("gfx_field_of_view").unwrap_or(70.0);
         outline::seen(pixel(fov));
-        world::set_value(value::HITBOX_HOW, boxes.enabled.then(|| [bit("Tu hitbox en F5"), bit("Altura de los ojos"), bit("Hacia dónde mira"), pixel(view::fov(self.size, now).unwrap_or(fov)) * boxes.float("Grosor")]));
+        let seen = view::fov(self.size, now).unwrap_or(fov);
+        world::set_value(value::HITBOX_HOW, boxes.enabled.then(|| [bit("Tu hitbox en F5"), bit("Altura de los ojos"), bit("Hacia dónde mira"), pixel(seen) * boxes.float("Grosor")]));
+        // Con tus ojos la mascota se dibuja con la lente de la mano, que no es la del mundo.
+        pet::shrink(1.0 - pixel(HAND_FOV) / pixel(seen));
     }
 
     fn each_second(&mut self, input: &Input, now: f64) {

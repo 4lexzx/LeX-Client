@@ -702,9 +702,6 @@ pub(super) fn beast(b: &Beast, m: &Brain) -> Pose {
             [Some([30.0 + sway + hang + paddle(0.0), -34.0 + sway + paddle(-0.6), 40.0]), Some([24.0 + sway + hang + paddle(1.7), -38.0 + sway + paddle(1.1), 40.0]), Some(back(3.0)), Some(back(4.4))]
         };
         up.tail = Sway { lift: -up.pitch * 0.7, wave: 9.5, beat: m.wag, late: 0.68, ripple: 6.0, ..Default::default() };
-        if m.act == Act::Loop {
-            up.pitch -= 360.0 * ease(0.0, 1.0, m.part());
-        }
         // Mezcla de las dos posturas mientras despega o aterriza.
         let (ground, air) = (b.landed(&d, m), b.finish(&up, m));
         let mut out: Pose = std::array::from_fn(|i| ground[i] + (air[i] - ground[i]) * fly);
@@ -1045,17 +1042,31 @@ pub(super) fn caped(b: &Beast, m: &Brain) -> Pose {
         up.head[0] -= 12.0 * on;
         up.ears = [-36.0 * on; 2];
     }
+    // La voltereta: se estira, se hace una bola con las rodillas en el pecho y al salir
+    // abre los brazos. El cuerpo lo gira todo de una pieza; la capa se queda atrás.
+    let flip = m.flip().unwrap_or_default();
     if m.act == Act::Loop {
-        up.pitch -= 360.0 * ease(0.0, 1.0, m.part());
+        let ball = [[-64.0, -142.0, -118.0], [-56.0, -134.0, -110.0], [-104.0, 26.0, -12.0], [-96.0, 32.0, -6.0]];
+        let wide = [[-122.0, -146.0, -120.0], [-116.0, -140.0, -114.0], [-14.0, 16.0, 40.0], [16.0, 34.0, 54.0]];
+        for (i, limb) in up.loose.iter_mut().flatten().enumerate() {
+            *limb = std::array::from_fn(|k| limb[k] + (ball[i][k] - limb[k]) * flip.tuck + (wide[i][k] - limb[k]) * flip.open * (1.0 - flip.tuck));
+        }
+        up.neck[0] += 22.0 * flip.tuck - 8.0 * flip.open;
+        up.head[0] += 10.0 * flip.tuck;
+        up.tail.curl += 40.0 * flip.tuck;
+        up.ears = up.ears.map(|e| e - 26.0 * flip.tuck);
+        up.jaw = up.jaw.max(20.0 * flip.open);
     }
+    let rush: [f32; 4] = std::array::from_fn(|i| flip.rush(0.05 * i as f32));
     let wind = 1.0 + (1.0 - hover) * 0.7;
     let wave = |i: usize| (c * 5.6 - i as f32 * 1.05).sin() * [2.0, 6.0, 9.0, 12.0][i] * wind;
     let trail: [f32; 4] = std::array::from_fn(|i| {
         let calm = [-82.0, -79.0, -73.0, -64.0][i];
         let fast = [-36.0, -20.0, -10.0, -4.0][i];
-        fast + (calm - fast) * hover + [22.0, 44.0, 54.0, 48.0][i] * drop - (m.climb.max(0.0) * 5.0).min(20.0) + wave(i)
+        fast + (calm - fast) * hover + [22.0, 44.0, 54.0, 48.0][i] * drop.max(flip.open * 0.6) - (m.climb.max(0.0) * 5.0).min(20.0) * (1.0 - flip.level) + wave(i) + [14.0, 30.0, 46.0, 58.0][i] * rush[i]
     });
-    let billow = [30.0 - 22.0 * drop + (c * 4.2 - 0.8).sin() * 7.0 * wind, 18.0 - 12.0 * drop + (c * 4.2 - 1.6).sin() * 9.0 * wind, m.lean[1].x * 1.2 + (c * 1.9).sin() * 5.0, 0.5 + 0.4 * drop];
+    let loose = drop.max(rush[1]).max(flip.open * 0.7);
+    let billow = [30.0 - 22.0 * loose + (c * 4.2 - 0.8).sin() * 7.0 * wind, 18.0 - 12.0 * loose + (c * 4.2 - 1.6).sin() * 9.0 * wind, m.lean[1].x * 1.2 + (c * 1.9).sin() * 5.0, 0.5 + 0.4 * loose];
     let air = finish(&mut up, trail, billow, false);
     let mut out: Pose = std::array::from_fn(|i| ground[i] + (air[i] - ground[i]) * fly);
     out[TURN] = air[TURN];
@@ -1182,11 +1193,12 @@ pub(super) fn rex(b: &Beast, m: &Brain) -> Pose {
         }
         Act::Sleep => {
             lie(&mut d);
-            let deep = ((c * 1.15).sin() + 1.0) * 0.5;
-            d.y += deep * 0.45;
-            (d.neck, d.arch) = ([40.0 - deep * 3.0, -58.0], -4.0);
-            d.head = [4.0 + deep * 3.0, -40.0, 10.0];
-            d.tail = Sway { side: 36.0, wind: 150.0 + deep * 8.0, wave: 1.6, beat: c, late: 0.5, ..Default::default() };
+            let deep = ((c * 1.3).sin() + 1.0) * 0.5;
+            d.y += deep * 0.8;
+            (d.neck, d.arch) = ([40.0 - deep * 5.0, -58.0], -4.0);
+            d.head = [4.0 + deep * 4.0, -40.0, 10.0];
+            // La punta va cuando el pecho se para: nunca está quieto del todo.
+            d.tail = Sway { side: 36.0, wind: 150.0 + deep * 8.0, wave: 4.4, beat: c * 1.3 + 1.57, late: 0.25, ..Default::default() };
             d.lids = 1.0;
         }
         Act::Roar | Act::Fire => {
@@ -1758,8 +1770,11 @@ impl Feet {
                 self.at[i] = std::array::from_fn(|n| self.at[i][n] + (to[n] - self.at[i][n]) * free);
                 self.step[i] = 0.0;
             } else if self.step[i] > 0.0 {
-                self.step[i] += dt * quick / (0.15 - pace * 0.055).max(0.075);
+                let long = (0.15 - pace * 0.055).max(0.075) / quick;
+                self.step[i] += dt / long;
                 let u = self.step[i].min(1.0);
+                // Va a donde caerá, no a donde está ahora: así pisa sin frenar de golpe.
+                let to = add(to, times([m.vel[0], 0.0, m.vel[2]], px * long * (1.0 - u)));
                 let lift = (u * PI).sin().powi(2) * (2.4 + pace * 1.5);
                 self.at[i] = std::array::from_fn(|n| self.from[i][n] + (to[n] - self.from[i][n]) * ease(0.0, 1.0, u) + if n == 1 { lift } else { 0.0 });
                 if self.step[i] >= 1.0 {

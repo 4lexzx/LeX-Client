@@ -14,9 +14,8 @@ use crate::paint::{CLEAR, ICE, Ramp, brush, chance, lit, rgb};
 /// `petTuyo`, que no se mueve de tus pies: ahí va lo que se queda contigo.
 fn long_body(b: &Snake) -> Model {
     let mut m = Model::new();
-    m.bone("petTuyo", "", [0.0; 3]);
     root(&mut m, b.size);
-    of(&mut m, "lexPet").parent = "petTuyo".into();
+    above_root(&mut m, "petTuyo", [0.0; 3]);
     for i in 0..PIECES {
         let up = if i == 0 { "lexPet".to_string() } else { format!("petTrozo{}", i - 1) };
         m.bone(&format!("petTrozo{i}"), &up, [0.0, b.axis, i as f32 * b.piece]).rotates(q(piece(i)), q(piece(i) + 1), "");
@@ -305,7 +304,7 @@ fn ice_dragon() -> Model {
     m
 }
 
-const COIL: &[(Act, f32)] = &[(Act::Roar, 1.0), (Act::Fire, 1.2), (Act::Circle, 1.3)];
+const COIL: &[(Act, f32)] = &[(Act::Roar, 1.0), (Act::Fire, 1.3), (Act::Stroll, 1.2)];
 const SWIM: &[(Act, f32)] = &[(Act::Roar, 0.9), (Act::Fire, 1.5), (Act::Circle, 1.6)];
 
 pub static ALL: [Pet; 2] = [

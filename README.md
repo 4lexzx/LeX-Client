@@ -18,6 +18,10 @@ El HUD solo se ve dentro de un mundo o de un servidor, como en los clientes de J
 
 Con `LeX Client.exe --jugar` se entra directamente, por ejemplo desde un acceso directo.
 
+En **Cosméticos → Armas** cada herramienta puede llevar su diseño 3D, con sus golpes, su arco y sus flechas. El material se reconoce por el color de lo forjado, y el módulo **Objeto en la mano** cambia también su tamaño y su sitio.
+
+La mascota va siempre a tu costado, también en primera persona: gira la cabeza y ahí está. Solo se luce cuando llevas un rato sin hacer nada y no hay nadie cerca.
+
 Si cambias de paquete de texturas, LeX rehace sus cosméticos sobre el nuevo sin salir del juego.
 
 ## Partes
@@ -25,9 +29,10 @@ Si cambias de paquete de texturas, LeX rehace sus cosméticos sobre el nuevo sin
 | Carpeta | Qué hace |
 | --- | --- |
 | `crates/lex-core` | Los módulos y sus ajustes, perfiles, y el canal por el que hablan el cliente y el paquete. |
-| `crates/lex-cosmetics` | Capas, alas, mascotas, cabeza, cuerpo, auras, estelas y efectos: modelos, dibujos y animaciones, hechos por código. |
+| `crates/lex-cosmetics` | Capas, alas, mascotas, cabeza, cuerpo, manos, auras, estelas, efectos y armas 3D: modelos, dibujos y animaciones, hechos por código. |
 | `crates/lex-pack` | Construye el paquete de recursos de LeX sobre los que ya usas y lo pone el primero. |
 | `crates/lex-ui` | La interfaz: menú, HUD, editor, cosméticos y las páginas del launcher. La comparten el juego y el launcher. |
+| `crates/lex-sound` | Los sonidos de combate, calculados por código. |
 | `crates/lex-client` | El cliente (`LeXClient.dll`): dibuja sobre el juego en Direct3D 11 o 12 y lee su estado. |
 | `crates/lex-launcher` | El programa. Lleva dentro el cliente. |
 

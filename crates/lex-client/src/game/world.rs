@@ -16,6 +16,8 @@ use lex_ui::hud::{MATERIALS, Piece};
 
 use super::parts::{self, Look, PLAYING, Who};
 use super::arrows::Arrows;
+use super::calm::{Calm, Sign};
+use super::pet::You;
 use super::tags::{self, Tag};
 use super::{hands, sounds, weapons};
 
@@ -103,6 +105,8 @@ pub struct Me {
     pub time: f32,
     /// Lleva algo en la otra mano.
     pub offhand: bool,
+    /// Tensa el arco, come, se cubre…
+    busy: bool,
     hurt: f32,
     /// Tu último daño.
     hurt_at: f64,
@@ -241,6 +245,7 @@ pub struct World {
     /// El juego informa también de quien queda a tu espalda.
     pub sees_all: bool,
     pub arrows: Arrows,
+    calm: Calm,
 }
 
 /// Un golpe cuenta como tuyo si acababas de hacer clic, con margen para el ping.
@@ -263,7 +268,10 @@ const CREDIT: f64 = 10.0;
 const DOUBT: f64 = 3.0;
 /// Lo que se espera desde que alguien deja de estar, por si se van todos.
 const LATE: f64 = 0.15;
-const EYES: f32 = 1.62;
+pub(crate) const EYES: f32 = 1.62;
+/// Con alguien así de cerca, o delante a esta distancia, estás pendiente de él.
+const NEAR_YOU: f32 = 12.0;
+const IN_SIGHT: f32 = 64.0;
 /// Cuánto tienen que durar los ceros de [`World::turned`] para creérselos.
 const BLANK: f64 = 0.1;
 /// El juego enseña el marcador que va bajo el nombre desde más cerca que esto.
@@ -348,7 +356,7 @@ impl Default for Combat {
 
 impl Default for World {
     fn default() -> Self {
-        World { players: Vec::new(), me: None, combat: Combat::default(), events: Vec::new(), plates: true, own_plate: false, estimate: true, company: false, sends_health: false, most: 0.0, roster: HashSet::new(), people: HashMap::new(), moved: None, died: -99.0, sees_all: false, arrows: Arrows::default() }
+        World { players: Vec::new(), me: None, combat: Combat::default(), events: Vec::new(), plates: true, own_plate: false, estimate: true, company: false, sends_health: false, most: 0.0, roster: HashSet::new(), people: HashMap::new(), moved: None, died: -99.0, sees_all: false, arrows: Arrows::default(), calm: Calm::default() }
     }
 }
 
@@ -489,6 +497,33 @@ impl World {
     /// Hay un mundo en pantalla y el pack de LeX habla.
     pub fn inside(&self, now: f64) -> bool {
         self.me.as_ref().is_some_and(|m| now - m.seen < 1.5)
+    }
+
+    /// Tienes las manos en algo: un clic, una tecla, el botón de picar pulsado.
+    pub fn stir(&mut self, now: f64) {
+        self.calm.stir(now);
+    }
+
+    /// Lo que la mascota necesita saber de ti ahora.
+    fn idle(&mut self, now: f64) -> You {
+        let Some(m) = &self.me else { return You::default() };
+        let (eyes, look) = (m.eyes(), direction(0.0, m.yaw));
+        let watched = |p: &Player| {
+            let to = sub(p.pos, eyes);
+            let far = length(to);
+            let ahead = (to[0] * look[0] + to[2] * look[2]) / f32::hypot(to[0], to[2]).max(0.01);
+            let there = p.alive && !p.invisible && p.health > 0.0 && now - p.seen < 1.5 && !p.mode.is_some_and(|m| matches!(m, 3 | 6));
+            there && (far < NEAR_YOU || far < IN_SIGHT && ahead > 0.8)
+        };
+        let c = &self.combat;
+        let sign = Sign {
+            pos: m.pos,
+            look: [m.pitch, m.yaw],
+            hands: m.sneaking || m.busy,
+            fight: c.fight.map_or(-99.0, |f| f.1).max(c.strike_at).max(c.kill.at),
+            company: self.players.iter().any(watched),
+        };
+        You { kills: c.kill.serial, hurt: m.hurt, view: m.turned.map(|_| [m.pitch, m.yaw]), mood: self.calm.see(now, &sign) }
     }
 
     pub fn click(&mut self, now: f64, total: u64) {
@@ -731,6 +766,7 @@ impl World {
                 day: 0.0,
                 time: 0.0,
                 offhand: false,
+                busy: false,
                 hurt: look.hurt.unwrap_or(0.0),
                 hurt_at: -99.0,
                 materials,
@@ -845,6 +881,7 @@ impl World {
         }
         (m.speed, m.day, m.time) = (ground, day, time);
         m.offhand = offhand > 0.0;
+        m.busy = a.get(9).is_some_and(|left| *left > 0.0);
         let (first, second) = (first.max(0.0) as u32, second.max(0.0) as u32);
         let worn = [first % 1024, first / 1024, second % 1024, second / 1024];
         for ((piece, material), damage) in m.armor.iter_mut().zip(m.materials).zip(worn) {
@@ -1090,7 +1127,8 @@ pub fn set_value(what: u32, v: Option<[f32; 4]>) {
 }
 
 /// Mira hacia dónde miras. No puede ser cuando llama el pack: es justo cuando el
-/// juego te está dibujando y lo tiene a cero.
+/// juego te está dibujando y lo tiene a cero. Se llama antes de cada fotograma y otra vez
+/// cuando el juego va a ponerse con tu mano, que es cuando ya no cambia.
 pub fn glance() {
     with(|w| {
         let now = crate::now();
@@ -1113,19 +1151,19 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
             }
             let flags = a.get(channel::FLAGS).map_or(0, |f| *f as u32);
             let mine = a.first().is_some_and(|l| *l != 0.0) && flags & (flag::UI | flag::DOLL | flag::MAP) == 0;
-            let (plate, kills, hurt) = with(|w| {
+            let (plate, you) = with(|w| {
                 let (now, who) = (crate::now(), Who::of(actor));
                 let look = who.filter(|_| mine || w.due(now, actor, a.get(channel::FAR).copied().unwrap_or(0.0))).and_then(parts::look);
                 let plate = w.player(now, actor, a, who, look);
                 if w.unread(now, actor) {
                     w.tagged(now, actor, tags::of(actor).unwrap_or_default());
                 }
-                (plate, w.combat.kill.serial, w.me.as_ref().map_or(0.0, |m| m.hurt))
+                (plate, if mine { w.idle(now) } else { Default::default() })
             });
             if let [_, x, y, z, ..] = *a
                 && mine
             {
-                super::pet::see(actor, a, [x, y - EYES, z], flags, kills, hurt);
+                super::pet::see(actor, a, [x, y - EYES, z], flags, you);
                 super::swirls::see(actor, flags & flag::FIRST_PERSON != 0);
             }
             plate

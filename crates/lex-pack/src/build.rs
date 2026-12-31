@@ -21,7 +21,7 @@ pub const ID: &str = "5d1f0b7e-6c1a-4f0e-9a55-1e0c11e47a01";
 const MODULE: &str = "5d1f0b7e-6c1a-4f0e-9a55-1e0c11e47a02";
 /// Material del juego que recorta lo transparente y deja brillar lo casi transparente: el de
 /// los letreros y las cajas de golpe.
-const MATERIAL: &str = "spider";
+pub(crate) const MATERIAL: &str = "spider";
 /// El de todos los cosméticos: hace lo mismo y además va pasando por los dibujos de su
 /// animación, que van en un solo archivo. Abrir un archivo cuesta mucho más que leerlo.
 pub(crate) const FILM: &str = "lex_vivo";
@@ -159,7 +159,8 @@ fn slot(files: &mut Files, d: &mut Json, slot: Slot, wearing: &Wearing) {
         } } })),
     );
     // La mascota no sale en los retratos, ni sin el cliente que la mueve.
-    let shown = if slot == Slot::Pet { format!("variable.lex_on && {which} > 0 && !{DOLL} && variable.lex_q{SIZE} > 0.01") } else { format!("variable.lex_on && {which} > 0") };
+    let on = seen(slot);
+    let shown = if slot == Slot::Pet { format!("{on} && {which} > 0 && !{DOLL} && variable.lex_q{SIZE} > 0.01") } else { format!("{on} && {which} > 0") };
     list(d, "render_controllers").push(json!({ format!("controller.render.lex.{}", slot.key()): shown }));
 
     lights(files, d, slot, items, &built, &mut accounts);
@@ -175,12 +176,14 @@ fn slot(files: &mut Files, d: &mut Json, slot: Slot, wearing: &Wearing) {
         frames * 100,
     );
     list(&mut d["scripts"], "initialize").push(json!(format!("{which} = 0; {picture} = 0; {film} = 1;")));
-    list(&mut d["scripts"], "pre_animation").push(json!(format!("variable.lex_on ? {{ {asks} }};")));
+    list(&mut d["scripts"], "pre_animation").push(json!(format!("{on} ? {{ {asks} }};")));
     if slot == Slot::Pet {
         let zero: Vec<String> = (0..COUNT).map(|i| format!("variable.lex_q{i} = 0;")).collect();
         list(&mut d["scripts"], "initialize").push(json!(zero.join(" ")));
         let pose: Vec<String> = (0..COUNT).map(|i| format!("variable.lex_q{i} = {};", ask(channel::POSE, &[&i.to_string()]))).collect();
-        list(&mut d["scripts"], "pre_animation").push(json!(format!("!{DOLL} && variable.lex_on && {which} > 0 ? {{ {} }};", pose.join(" "))));
+        list(&mut d["scripts"], "pre_animation").push(json!(format!("!{DOLL} && {on} && {which} > 0 ? {{ {} }};", pose.join(" "))));
+        list(&mut d["scripts"], "initialize").push(json!(LENS.map(|v| format!("variable.lex_n{v} = 0;")).join(" ")));
+        list(&mut d["scripts"], "pre_animation").push(json!(lens(&which)));
     }
     // Las cuentas propias de lo que se lleva, una vez por fotograma; delante, las
     // que comparten todas las de su ranura.
@@ -195,8 +198,29 @@ fn slot(files: &mut Files, d: &mut Json, slot: Slot, wearing: &Wearing) {
             list(&mut d["scripts"], "initialize").push(json!(format!("variable.lex_w{n} = 0;")));
             accounts.insert(0, format!("variable.lex_w{n} != {which} ? {{ variable.lex_w{n} = {which}; variable.lex_st = -2; }};"));
         }
-        list(&mut d["scripts"], "pre_animation").push(json!(format!("!{DOLL} && variable.lex_on ? {{ {} }};", accounts.join(" "))));
+        list(&mut d["scripts"], "pre_animation").push(json!(format!("!{DOLL} && {on} ? {{ {} }};", accounts.join(" "))));
     }
+}
+
+/// Cuándo se ve lo de una ranura: con tus ojos, solo la mascota, que va a tu lado.
+fn seen(slot: Slot) -> &'static str {
+    if slot == Slot::Pet { "variable.lex_pet" } else { "variable.lex_on" }
+}
+
+/// Lo que deshace tu vista: `s` lo que se encoge, `a` y `b` lo que gira, arriba y a los
+/// lados, y `y` lo que sube.
+const LENS: [&str; 4] = ["s", "a", "b", "y"];
+
+/// Con tus ojos el juego te dibuja de espaldas a ti mismo y te pega a la vista. La mascota
+/// tiene que quedarse donde está: se le da la vuelta, sube lo que tú miras hacia abajo y lo que
+/// te agachas, y se encoge porque lo que se dibuja con la mano se ve con otra lente. Hacia los
+/// lados no hace falta nada: su sitio ya va contado desde hacia donde miras.
+fn lens(which: &str) -> String {
+    let tell = |v: &str, what: String| format!("variable.lex_n{v} = {what};");
+    let seen = |i: usize| ask(channel::POSE, &[&i.to_string()]);
+    let near = [tell("s", seen(channel::POSE_LENS)), tell("a", seen(channel::POSE_TILT)), tell("b", "180".into()), tell("y", seen(channel::POSE_DROP))];
+    let far = LENS.map(|v| tell(v, "0".into()));
+    format!("variable.lex_pet && {which} > 0 ? {{ variable.lex_on ? {{ {} }} : {{ {} }}; }};", far.join(" "), near.join(" "))
 }
 
 /// Los movimientos de una ranura: un estado por cada cosa que se puede llevar, y del reposo se
@@ -296,7 +320,7 @@ fn lights(files: &mut Files, d: &mut Json, slot: Slot, items: &[catalog::Item], 
         );
         list(&mut d["scripts"], "initialize").push(json!([("u", 0), ("v", 0), ("p", 1), ("r", 1), ("g", 1), ("b", 1), ("h", 0)].map(|(v, x)| format!("{} = {x};", own(v))).join(" ")));
         let friend = if slot == Slot::Pet { format!(" && !{DOLL} && variable.lex_q{SIZE} > 0.01") } else { String::new() };
-        list(d, "render_controllers").push(json!({ name: format!("variable.lex_on && ({}){friend}", is(&lit)) }));
+        list(d, "render_controllers").push(json!({ name: format!("{} && ({}){friend}", seen(slot), is(&lit)) }));
     }
 }
 
@@ -350,7 +374,7 @@ fn over(layers: &[Layer]) -> Json {
 }
 
 /// Lo que contesta el canal, antes de preguntar nada.
-const START: &str = "variable.lex_on = 0; variable.lex_c = 0; variable.lex_plate = 0; variable.lex_hu = 0; variable.lex_ar = 0; variable.lex_he = 0; variable.lex_ey = 0;";
+const START: &str = "variable.lex_on = 0; variable.lex_pet = 0; variable.lex_c = 0; variable.lex_plate = 0; variable.lex_hu = 0; variable.lex_ar = 0; variable.lex_he = 0; variable.lex_ey = 0;";
 
 /// Los archivos que son iguales con cualquier paquete, y lo que se le añade al
 /// jugador: solo cosas nuevas, nunca cambia las que trae.
@@ -371,6 +395,7 @@ fn ours(wearing: &Wearing) -> (Files, Json) {
     let lines = [
         me,
         "variable.lex_on = variable.lex_me && !(variable.is_first_person ?? 0) && !(variable.map_face_icon ?? 0);".into(),
+        "variable.lex_pet = variable.lex_me && !(variable.map_face_icon ?? 0);".into(),
         format!("variable.lex_c = {};", ask(channel::HELLO, &[&channel::VERSION.to_string(), &catalog::stamp().to_string()])),
         format!("variable.lex_plate = {DOLL} ? 0 : {};", ask(channel::PLAYER, &channel::PLAYER_ARGS)),
         // Lo de las manos se ajusta a tus brazos y lo de los ojos, a tu cara; también en el
@@ -402,13 +427,15 @@ fn ours(wearing: &Wearing) -> (Files, Json) {
     list(&mut d["scripts"], "pre_animation").push(json!(format!("variable.lex_cape = variable.lex_i{};", Slot::Cape.index())));
     // Un solo controlador lleva los de todas las ranuras: los demás jugadores
     // no gastan nada en ellos.
-    let all: Vec<String> = worn().chain([Slot::Trail]).map(|s| format!("lex_c{}", s.index())).collect();
+    let all: Vec<String> = worn().chain([Slot::Trail]).filter(|s| *s != Slot::Pet).map(|s| format!("lex_c{}", s.index())).collect();
     files.insert(
         "animation_controllers/lex.animation_controllers.json".into(),
         text(&json!({ "format_version": "1.10.0", "animation_controllers": { "controller.animation.lex": { "initial_state": "on", "states": { "on": { "animations": all } } } } })),
     );
     table(d, "animations").insert("lex".into(), json!("controller.animation.lex"));
     list(&mut d["scripts"], "animate").push(json!({ "lex": "variable.lex_on" }));
+    // La mascota va aparte: es lo único que se ve también con tus ojos.
+    list(&mut d["scripts"], "animate").push(json!({ format!("lex_c{}", Slot::Pet.index()): "variable.lex_pet" }));
     (files, own)
 }
 

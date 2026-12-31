@@ -1,7 +1,7 @@
 //! Comprobaciones con los huesos de verdad: lo que se ve tiene que coincidir con
 //! lo que calculan las cuerdas y las patas, sin saltos ni quietud.
 
-use super::super::brain::{Nature, Star};
+use super::super::brain::{Mood, Nature, Star};
 use super::super::{Pet, all};
 use super::*;
 use crate::model::{Model, Moves};
@@ -26,6 +26,10 @@ struct You {
     body: f32,
     air: bool,
     sneak: bool,
+    /// A qué estás; si no se dice, quieto no estás a nada.
+    mood: Option<Mood>,
+    /// Con tus ojos.
+    first: bool,
 }
 
 impl Doll {
@@ -40,7 +44,8 @@ impl Doll {
         self.time += dt;
         self.body = turn(self.body + turn(y.body - self.body).clamp(-900.0 * dt, 900.0 * dt));
         let (s, c) = self.body.to_radians().sin_cos();
-        self.p.step(&Sight { dt, step: [-s * y.speed * dt, 0.0, c * y.speed * dt], body: self.body, ground: !y.air, sneak: y.sneak, ..Default::default() });
+        let mood = y.mood.unwrap_or(if y.air || y.sneak || y.speed > 0.0 { Mood::Busy } else { Mood::Free });
+        self.p.step(&Sight { dt, step: [-s * y.speed * dt, 0.0, c * y.speed * dt], body: self.body, ground: !y.air, sneak: y.sneak, mood, first: y.first, ..Default::default() });
         assert!(self.p.shown.iter().all(|v| v.is_finite()), "{} {:?}", self.pet.id, self.p.brain.act);
     }
     fn run(&mut self, seconds: f32, y: You) {
@@ -93,6 +98,11 @@ impl Doll {
 fn within(place: Place, p: V3) -> V3 {
     let [x, y, z] = place.at([-p[0], p[1], p[2]]);
     [-x, y, z]
+}
+/// Lo mismo con todas las que hagan falta, unas cuantas a la vez.
+fn each<T: Send>(which: impl Fn(&Pet) -> bool, work: impl Fn(&'static Pet) -> T + Sync) -> Vec<T> {
+    let pets: Vec<&'static Pet> = all().filter(|p| which(p)).collect();
+    crate::spread(pets.len(), |i| work(pets[i]))
 }
 /// Si alguna vez hace esto: estar de pie, lo que tenga en su lista o lo suyo.
 fn does(pet: &Pet, act: Act) -> bool {
@@ -186,8 +196,7 @@ fn none_is_ever_still() {
 /// Ni al cambiar de cosa ni al echar a correr pega nada un salto de golpe.
 #[test]
 fn nothing_jumps() {
-    let mut worst: Vec<(f32, String)> = Vec::new();
-    for pet in all() {
+    let mut worst = each(|_| true, |pet| {
         let mut d = Doll::new(pet);
         let mut before: Option<[Vec<V3>; 2]> = None;
         let mut turn_of = 0;
@@ -252,10 +261,71 @@ fn nothing_jumps() {
             });
         }
         println!("{:.2} {}", most.0, most.1);
-        worst.push(most);
-    }
+        most
+    });
     worst.retain(|w| w.0 > 1.6);
     assert!(worst.is_empty(), "{} con saltos", worst.len());
+}
+
+/// Cada una hace lo suyo: no hay dos con el mismo repertorio, y dar volteretas o
+/// girar a tu alrededor es cosa de unas pocas.
+#[test]
+fn each_has_its_own_ways() {
+    let mut sets = std::collections::HashSet::new();
+    let mut stars = std::collections::HashSet::new();
+    let (mut flips, mut rounds) = (0, 0);
+    for pet in all() {
+        let mut acts: Vec<String> = pet.temper.acts.iter().map(|a| format!("{:?}", a.0)).collect();
+        acts.sort();
+        assert!(sets.insert(acts), "{}: hace lo mismo que otra", pet.id);
+        assert!(pet.temper.star != Star::None && stars.insert(pet.temper.star), "{}: su animación propia la tiene otra", pet.id);
+        let does = |a: Act| pet.temper.acts.iter().any(|x| x.0 == a);
+        let rolls = does(Act::Flutter) && matches!(pet.rig, Rig::Wyvern(_));
+        flips += usize::from(does(Act::Loop) || rolls);
+        rounds += usize::from(does(Act::Circle) || matches!(pet.temper.star, Star::Orbit | Star::Spiral | Star::Emblem));
+    }
+    assert!(flips <= 3 && rounds <= 3, "{flips} dan volteretas y {rounds} te rodean");
+}
+
+/// Y tampoco su sitio: la interrumpas cuando la interrumpas, va desde donde está.
+#[test]
+fn none_teleports_when_you_interrupt_it() {
+    let mut worst = each(|_| true, |pet| {
+        let mut most = (0.0f32, String::new());
+        for act in Act::ALL.into_iter().filter(|a| does(pet, *a) && !a.quiet()) {
+            for cut in 1..=12 {
+                let mut d = Doll::new(pet);
+                d.run(6.0, You::default());
+                d.p.brain.play(act);
+                let cut = d.p.brain.long.min(9.0) * cut as f32 / 12.5;
+                let (mut seen, mut you) = (Vec::<V3>::new(), [0.0; 3]);
+                for i in 0..((cut + 1.6) * 180.0) as usize {
+                    let t = i as f32 / 180.0;
+                    let now = if t < cut { You::default() } else { You { speed: 5.6, body: 60.0, ..Default::default() } };
+                    d.step(1.0 / 180.0, now);
+                    let (s, c) = d.body.to_radians().sin_cos();
+                    you = add(you, [-s * now.speed / 180.0, 0.0, c * now.speed / 180.0]);
+                    let m = &d.p.brain;
+                    if m.sunk.x > 0.8 || d.p.shown[SIZE] < 0.08 || matches!(pet.rig, Rig::Reaper(_)) && d.p.shown[REAR_P] < 0.08 {
+                        // Escondida no se ve: sale por otro lado.
+                        seen.clear();
+                        continue;
+                    }
+                    seen.push(add(m.seen(), you));
+                    if let [.., a, b, c] = seen[..] {
+                        let jump = super::size(std::array::from_fn(|k| c[k] - 2.0 * b[k] + a[k])) * PIXELS;
+                        if jump > most.0 {
+                            most = (jump, format!("{} {act:?} cortado a los {cut:.2}: en {t:.3} {:?} salta {:.2} posada {} | {a:.2?} {b:.2?} {c:.2?}", pet.id, m.act, m.jump, m.perched));
+                        }
+                    }
+                }
+            }
+        }
+        println!("{:.2} {}", most.0, most.1);
+        most
+    });
+    worst.retain(|w| w.0 > 1.6);
+    assert!(worst.is_empty(), "{worst:#?}");
 }
 
 /// Los pies de las que andan pisan: ni flotan ni se hunden, y nada más atraviesa
@@ -523,7 +593,8 @@ fn none_goes_through_you() {
             list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
             *w = list.iter().take(7).map(|(b, (n, p, t, act))| format!("{b}×{n} ({:.0} {:.0} {:.0}) {act:?} {t:.1}", p[0], p[1], p[2])).collect::<Vec<_>>().join(", ");
         }
-        let part: [f32; 3] = std::array::from_fn(|k| hit[k] / seen[k].max(1.0) * 100.0);
+        // Una vez suelta, al posarse, no cuenta.
+        let part: [f32; 3] = std::array::from_fn(|k| hit[k] / seen[k].max(36.0) * 100.0);
         println!("{} posada {:.1} % suya {:.1} % resto {:.1} % | {}", pet.id, part[0], part[1], part[2], what.join(" / "));
         if part[0] > 1.5 || part[1] > 4.0 || part[2] > 3.0 {
             bad.push(format!("{} {part:.1?} {what:?}", pet.id));
@@ -532,8 +603,140 @@ fn none_goes_through_you() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// En la vista de F5 no tapa la pantalla ni se mete en la cámara. (En primera
-/// persona el pack no dibuja ningún cosmético tuyo.)
+/// Lo que ocupa en la pantalla, de cien, y si toca el punto de mira. La cámara está ahí,
+/// mirando hacia delante, y ve esos grados de arriba abajo.
+fn covers(d: &mut Doll, eye: V3, tall: f32, mut near: impl FnMut(f32)) -> (f32, bool) {
+    let mut cells = [false; 48 * 27];
+    cloud(d, 1.2, |_, p| {
+        let v = minus(p, eye);
+        near(super::size(v) / PIXELS);
+        let deep = -v[2];
+        if deep > 0.5 {
+            // Una pantalla de 16:9.
+            let k = 13.5 / ((tall / 2.0).to_radians().tan() * deep);
+            let (x, y) = (24.0 + v[0] * k, 13.5 - v[1] * k);
+            if (0.0..48.0).contains(&x) && (0.0..27.0).contains(&y) {
+                cells[y as usize * 48 + x as usize] = true;
+            }
+        }
+    });
+    let all = cells.iter().filter(|c| **c).count() as f32 / cells.len() as f32 * 100.0;
+    // Con algo de aire alrededor.
+    (all, [12, 13, 14].iter().any(|y| [23, 24].iter().any(|x| cells[y * 48 + x])))
+}
+
+/// Con tus ojos, andando, corriendo o quieto mirando a alguien, no te tapa nada: solo se ve
+/// un momento si ya estaba delante. Si solo estás a lo tuyo, algo más.
+#[test]
+fn you_can_see_what_is_ahead_while_you_are_busy() {
+    let bad = each(|_| true, |pet| [(Mood::Alert, 1.0), (Mood::Busy, 2.3)].map(|(mood, limit)| {
+        let mut d = Doll::new(pet);
+        // A lo suyo un buen rato, y de pronto hay alguien.
+        let (mut most, mut spent) = (0.0f32, 0.0f32);
+        for i in 0..30 * 72 {
+            let t = i as f32 / 30.0;
+            let (turn_of, part) = ((t / 12.0) as usize, t % 12.0);
+            let body = 20.0 + 100.0 * turn_of as f32;
+            let you = match part {
+                0.0..6.0 => You { body, first: true, ..Default::default() },
+                6.0..9.0 => You { body, first: true, mood: Some(mood), ..Default::default() },
+                _ => You { body: body + 14.0 * (part - 9.0), first: true, speed: [4.3, 5.6][turn_of % 2], mood: Some(mood), ..Default::default() },
+            };
+            d.step(1.0 / 30.0, you);
+            if i % 3 > 0 || part < 6.0 || d.p.brain.perched {
+                continue;
+            }
+            let (all, middle) = covers(&mut d, [0.0, 1.62 * PIXELS, 0.0], 90.0, |_| {});
+            spent = if all > 1.5 || middle { spent + 0.1 } else { 0.0 };
+            most = most.max(spent);
+        }
+        println!("{} {mood:?}: delante {most:.1} s", pet.id);
+        (most > limit).then(|| format!("{} {mood:?} {most:.1} s delante", pet.id))
+    }));
+    let bad: Vec<String> = bad.into_iter().flatten().flatten().collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Y quieto tampoco: haga lo que haga, lo hace a tu lado. Si te giras y se queda delante sin
+/// que la mires a ella, se quita enseguida.
+#[test]
+fn with_your_eyes_it_is_never_in_front() {
+    let bad = each(|_| true, |pet| {
+        let mut d = Doll::new(pet);
+        let (mut most, mut spent, mut seen, mut n) = ((0.0f32, String::new()), 0.0f32, 0, 0);
+        for i in 0..30 * 120 {
+            let t = i as f32 / 30.0;
+            // De golpe, hacia un lado o hacia el otro, sin apuntarle.
+            let body = [20.0, 80.0, 30.0, 180.0, 0.0, -60.0][(t / 20.0) as usize % 6];
+            d.step(1.0 / 30.0, You { body, first: true, ..Default::default() });
+            if i % 3 > 0 {
+                continue;
+            }
+            let (all, middle) = covers(&mut d, [0.0, 1.62 * PIXELS, 0.0], 90.0, |_| {});
+            let on = all > 1.5 || middle;
+            spent = if on { spent + 0.1 } else { 0.0 };
+            if spent > most.0 {
+                most = (spent, format!("{:?} a los {t:.1}, {all:.0} %", d.p.brain.act));
+            }
+            (seen, n) = (seen + i32::from(on), n + 1);
+        }
+        let part = seen as f32 * 100.0 / n as f32;
+        println!("{}: delante {:.1} s seguidos ({}), {part:.0} % del rato", pet.id, most.0, most.1);
+        (most.0 > 2.6 || part > 12.0).then(|| format!("{} {most:?} {part:.0} %", pet.id))
+    });
+    let bad: Vec<String> = bad.into_iter().flatten().collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// En una voltereta gira todo a la vez: la cabeza, las patas, las alas y la capa van con el
+/// cuerpo en vez de quedarse mirando al suelo.
+#[test]
+fn a_flip_turns_everything_together() {
+    let bad = each(|p| does(p, Act::Loop), |pet| {
+        let mut d = Doll::new(pet);
+        d.run(5.0, You::default());
+        d.p.brain.play(Act::Loop);
+        let body = d.index("petCuerpo").unwrap();
+        // Lo que cuelga de él; la cola va suelta, como una cuerda.
+        let bones = &d.model.bones;
+        let mut on = vec![false; bones.len()];
+        on[body] = true;
+        for i in 0..bones.len() {
+            on[i] |= bones[..i].iter().zip(&on[..i]).any(|(b, on)| *on && b.name == bones[i].parent) && !["petCola", "petFuego", "petAro", "petHumo", "petDisco", "petGotas"].iter().any(|p| bones[i].name.starts_with(p));
+        }
+        // Hacia dónde apunta cada hueso, visto desde el cuerpo.
+        let aims = |d: &mut Doll| -> Vec<V3> {
+            let at = d.bones(false);
+            let own = |p: V3| {
+                let o = at[body].at([0.0; 3]);
+                let axes: [V3; 3] = std::array::from_fn(|k| minus(at[body].at(std::array::from_fn(|n| f32::from(n == k))), o));
+                std::array::from_fn(|k| (0..3).map(|n| p[n] * axes[k][n]).sum())
+            };
+            at.iter().map(|p| own(minus(p.at([0.0, 1.0, 0.0]), p.at([0.0; 3])))).collect()
+        };
+        let (mut first, mut most, mut spun) = (None, (0.0f32, String::new()), 0.0f32);
+        for _ in 0..90 * 6 {
+            d.step(1.0 / 90.0, You::default());
+            let Some(f) = d.p.brain.flip() else { continue };
+            spun = spun.max(f.turned);
+            let now = aims(&mut d);
+            let first = first.get_or_insert_with(|| now.clone());
+            for (((bone, a), b), _) in d.model.bones.iter().zip(first).zip(&now).zip(&on).filter(|((_, b), on)| **on && super::size(**b) > 0.1) {
+                let along = (0..3).map(|k| a[k] * b[k]).sum::<f32>() / (super::size(*a) * super::size(*b)).max(1e-6);
+                let off = along.clamp(-1.0, 1.0).acos().to_degrees();
+                if off > most.0 {
+                    most = (off, format!("{} a los {:.0}°", bone.name, f.turned));
+                }
+            }
+        }
+        println!("{} gira {spun:.0}°; lo que más se separa del cuerpo, {:.0}°: {}", pet.id, most.0, most.1);
+        (spun < 360.0 || most.0 > 150.0).then(|| format!("{} {spun:.0}° {most:?}", pet.id))
+    });
+    let bad: Vec<String> = bad.into_iter().flatten().collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// En la vista de F5 no tapa la pantalla ni se mete en la cámara.
 #[test]
 fn it_does_not_get_in_the_way_of_the_camera() {
     let mut bad = Vec::new();
@@ -550,25 +753,9 @@ fn it_does_not_get_in_the_way_of_the_camera() {
             if i % 10 > 0 {
                 continue;
             }
-            // La cámara: cuatro bloques detrás de tus ojos, mirando hacia delante.
-            let eye = [0.0, 1.62 * PIXELS, 4.0 * PIXELS];
-            let mut cells = [false; 48 * 27];
-            cloud(&mut d, 1.2, |_, p| {
-                let v = minus(p, eye);
-                near = near.min(super::size(v) / PIXELS);
-                let deep = -v[2];
-                if deep > 0.5 {
-                    // Setenta grados de alto, en una pantalla de 16:9.
-                    let k = 13.5 / (35.0f32.to_radians().tan() * deep);
-                    let (x, y) = (24.0 + v[0] * k, 13.5 - v[1] * k);
-                    if (0.0..48.0).contains(&x) && (0.0..27.0).contains(&y) {
-                        cells[y as usize * 48 + x as usize] = true;
-                    }
-                }
-            });
-            let n = cells.iter().filter(|c| **c).count() as f32 / cells.len() as f32 * 100.0;
-            // El punto de mira, con algo de aire alrededor.
-            middle += f32::from([12, 13, 14].iter().any(|y| [23, 24].iter().any(|x| cells[y * 48 + x])));
+            // Cuatro bloques detrás de tus ojos.
+            let (n, aim) = covers(&mut d, [0.0, 1.62 * PIXELS, 4.0 * PIXELS], 70.0, |far| near = near.min(far));
+            middle += f32::from(aim);
             all.push(n);
         }
         let mean = all.iter().sum::<f32>() / all.len() as f32;

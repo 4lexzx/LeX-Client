@@ -753,8 +753,8 @@ fn robe_demon() -> Model {
 
 const GHOSTLY: &[(Act, f32)] = &[(Act::Peek, 1.6), (Act::Reap, 2.2), (Act::Stroll, 1.0), (Act::Roar, 0.9)];
 const HAUNT: &[(Act, f32)] = &[(Act::Strike, 1.7), (Act::Roar, 1.3), (Act::Flutter, 1.2), (Act::Stroll, 1.2)];
-const PUPPET: &[(Act, f32)] = &[(Act::Strike, 1.5), (Act::Roar, 1.3), (Act::Circle, 1.0), (Act::Stroll, 1.2)];
-const SOLEMN: &[(Act, f32)] = &[(Act::Flutter, 1.8), (Act::Circle, 1.4), (Act::Roar, 0.8), (Act::Stroll, 1.2)];
+const PUPPET: &[(Act, f32)] = &[(Act::Strike, 1.5), (Act::Roar, 1.3), (Act::Stroll, 1.4)];
+const SOLEMN: &[(Act, f32)] = &[(Act::Flutter, 1.8), (Act::Roar, 0.8), (Act::Stroll, 1.4)];
 
 pub static ALL: [Pet; 4] = [
     pet("pet-reaper", "La Muerte", shines(temper(Nature::Ghost, GHOSTLY, 1.2, 0.0, 0.86), Star::Hide, 15.0), Rig::Reaper(DEATH), death),

@@ -106,6 +106,10 @@ impl Input {
     pub fn pressed(&self, key: u8) -> bool {
         key != 0 && self.pressed[key as usize]
     }
+    /// Hay algo pulsado, o acaba de estarlo.
+    pub fn busy(&self) -> bool {
+        self.down(LBUTTON) || self.down(RBUTTON) || !self.typed.is_empty()
+    }
     /// La ha recibido el juego: vale para saber qué ha abierto.
     pub fn typed(&self, key: u8) -> bool {
         self.typed.iter().any(|t| t.key == key && t.game)

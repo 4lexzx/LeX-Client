@@ -121,10 +121,7 @@ fn crow() -> Model {
     let mut m = skeleton(&Beast { link: 0.0, ..CROW });
     // Posado gira contigo: cuelga de tu cabeza, no del aire.
     let on = |axis: &str| format!("query.target_{axis}_rotation * {}", q(SEAT));
-    m.bone("petPercha", "", [0.0, 24.0, 0.0]).rotates(on("x"), on("y"), "");
-    let perch = m.bones.pop().unwrap();
-    m.bones.insert(0, perch);
-    of(&mut m, "lexPet").parent = "petPercha".into();
+    above_root(&mut m, "petPercha", [0.0, 24.0, 0.0]).rotates(on("x"), on("y"), "");
 
     // --- cuerpo: un huevo echado hacia delante, cubierto de tejas de plumas ---
     let c = of(&mut m, "petCuerpo");

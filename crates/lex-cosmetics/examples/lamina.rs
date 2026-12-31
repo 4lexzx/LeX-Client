@@ -577,6 +577,32 @@ fn main() {
                 }
             }
         }
+        // Una vuelta entera de lado y con la cámara quieta: vuelta <ids> [Acto] [aumento].
+        "vuelta" => {
+            (cw, ch, across) = (250, 260, 8);
+            let act = Act::ALL.into_iter().find(|a| some.iter().any(|s| format!("{a:?}") == *s)).unwrap_or(Act::Loop);
+            for p in pets::all().filter(|p| some.contains(&p.id)) {
+                let mut w = Walk::new(p, None);
+                w.stage.floor();
+                w.stage.light = 0.4;
+                w.hold();
+                w.run(1.5, Doing::default(), None);
+                w.run(0.02, Doing::default(), Some(act));
+                let since = |w: &mut Walk| w.stage.friend().map_or(1.0, |f| f.brain.since);
+                for _ in 0..240 {
+                    if since(&mut w) > 0.03 {
+                        break;
+                    }
+                    w.run(1.0 / 60.0, Doing::default(), None);
+                }
+                let long = w.stage.friend().map_or(1.0, |f| f.brain.long);
+                let c = w.shown();
+                for _ in 0..16 {
+                    w.run(long / 16.0, Doing::default(), None);
+                    cells.push(w.stage.draw(View { yaw: -80.0, pitch: -5.0, center: [c[0], c[1] + 11.0, c[2]], zoom: number.unwrap_or(7.0) }, cw, ch, 2));
+                }
+            }
+        }
         // Un momento de un acto, de cerca y desde cuatro lados: momento <id> <Acto>
         // <segundo> [aumento]. Con «con», también tú; con «agachado», te agachas.
         "momento" => {

@@ -64,10 +64,30 @@ pub fn pair(bone: &mut Bone, at: V3, size: V3, turn: V3, paint: &Paint) {
 
 // --- el esqueleto ---
 
+/// A qué altura quedan tus ojos, en unidades del modelo. Medido en el juego.
+pub const EYES: f32 = 27.52;
+
 /// La raíz: el sitio, el giro y el tamaño los pone el cliente.
+///
+/// Con tus ojos el juego te dibuja pegado a la vista, y la mascota iría con ella: los tres
+/// primeros deshacen hacia dónde miras para que siga en su sitio. Desde fuera no hacen nada.
 pub fn root(m: &mut Model, scale: f32) {
+    let eyes = [0.0, EYES, 0.0];
+    let lens = || "1 - variable.lex_ns".to_string();
+    m.bone("lexVista", "", eyes).motion.scale = [lens(), lens(), "1".into()];
+    m.bone("lexVistaAlto", "lexVista", eyes).rotates("variable.lex_na", "", "");
+    m.bone("lexVistaLado", "lexVistaAlto", eyes).rotates("", "variable.lex_nb", "").moves("", "variable.lex_ny", "");
     let size = if scale == 1.0 { q(SIZE) } else { format!("{} * {scale:.3}", q(SIZE)) };
-    m.bone("lexPet", "", [0.0; 3]).moves(q(X), q(Y), q(Z)).rotates("", q(YAW), "").scales(size);
+    m.bone("lexPet", "lexVistaLado", [0.0; 3]).moves(q(X), q(Y), q(Z)).rotates("", q(YAW), "").scales(size);
+}
+/// Mete un hueso justo por encima de la raíz.
+pub fn above_root<'a>(m: &'a mut Model, name: &str, pivot: V3) -> &'a mut Bone {
+    let at = m.bones.iter().position(|b| b.name == "lexPet").expect("aún no hay raíz");
+    m.bones[at].parent = name.into();
+    m.bone(name, "lexVistaLado", pivot);
+    let last = m.bones.len() - 1;
+    m.bones[at..=last].rotate_right(1);
+    &mut m.bones[at]
 }
 
 pub const LEGS: [(&str, f32); 4] = [("DI", 1.0), ("DD", -1.0), ("TI", 1.0), ("TD", -1.0)];

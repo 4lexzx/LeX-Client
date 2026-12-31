@@ -332,9 +332,12 @@ fn widow() -> Model {
 
 // --- la lista ---
 
-const TYRANT: &[(Act, f32)] = &[(Act::Roar, 1.7), (Act::Fire, 1.4), (Act::Stomp, 1.5), (Act::Sniff, 1.0), (Act::Pounce, 1.1), (Act::Scratch, 0.8), (Act::Stretch, 0.8), (Act::Shake, 0.7), (Act::Stroll, 1.4), (Act::Sit, 0.8), (Act::Chase, 0.7), (Act::Sleep, 0.7)];
-const HUNT: &[(Act, f32)] = &[(Act::Roar, 1.6), (Act::Flutter, 1.2), (Act::Sniff, 1.1), (Act::Pounce, 1.3), (Act::Shake, 0.7), (Act::Stroll, 1.6), (Act::Circle, 1.0), (Act::Sit, 0.9), (Act::Sleep, 0.5)];
-const RUNNERS: Temper = beats(temper(Nature::Walker, TYRANT, 1.25, 0.0, 0.62), 1.3);
+const TYRANT: &[(Act, f32)] = &[(Act::Roar, 1.7), (Act::Stomp, 1.6), (Act::Fire, 1.4), (Act::Stretch, 0.8), (Act::Sit, 0.8), (Act::Stroll, 1.4), (Act::Sleep, 0.7)];
+const STALKER: &[(Act, f32)] = &[(Act::Sniff, 1.4), (Act::Pounce, 1.4), (Act::Scratch, 1.0), (Act::Shake, 0.8), (Act::Roar, 0.7), (Act::Stroll, 1.6), (Act::Sleep, 0.5)];
+const HUNT: &[(Act, f32)] = &[(Act::Roar, 1.5), (Act::Pounce, 1.3), (Act::Peck, 1.2), (Act::Strike, 1.1), (Act::Stroll, 1.6), (Act::Sit, 0.9), (Act::Sleep, 0.5)];
+const fn runner(acts: &'static [(Act, f32)], beat: f32) -> Temper {
+    beats(temper(Nature::Walker, acts, 1.25, 0.0, 0.62), beat)
+}
 
 fn rex_of_fire() -> Model {
     let mut m = rex(EMBER_REX);
@@ -348,7 +351,7 @@ fn rex_of_venom() -> Model {
 }
 
 pub static ALL: [Pet; 3] = [
-    pet("pet-rexfire", "T-Rex de Fuego", shines(RUNNERS, Star::Blaze, 15.0), Rig::Rex(REX), rex_of_fire),
-    pet("pet-rexvenom", "T-Rex Tóxico", shines(RUNNERS, Star::Venom, 12.0), Rig::Rex(REX), rex_of_venom),
+    pet("pet-rexfire", "T-Rex de Fuego", shines(runner(TYRANT, 1.15), Star::Blaze, 15.0), Rig::Rex(REX), rex_of_fire),
+    pet("pet-rexvenom", "T-Rex Tóxico", shines(runner(STALKER, 1.45), Star::Venom, 12.0), Rig::Rex(REX), rex_of_venom),
     pet("pet-blackwidow", "Viuda Negra", shines(temper(Nature::Walker, HUNT, 1.25, 0.0, 0.29), Star::Thread, 25.0), Rig::Crawler(WIDOW), widow),
 ];

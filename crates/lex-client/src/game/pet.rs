@@ -7,17 +7,28 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use lex_core::channel::{self, flag};
 use lex_cosmetics::catalog::{self, Slot};
 use lex_cosmetics::model::V3;
-use lex_cosmetics::pets::brain::Sight;
-use lex_cosmetics::pets::rig::{COUNT, Puppet};
+use lex_cosmetics::pets::brain::{Mood, Sight};
+use lex_cosmetics::pets::rig::{COUNT, PIXELS, Puppet, SIZE};
 
 use super::wardrobe;
 
-static POSE: [AtomicU32; COUNT] = [const { AtomicU32::new(0) }; COUNT];
+/// Su postura y, detrás, lo que hace falta para verla con tus ojos.
+static POSE: [AtomicU32; COUNT + 3] = [const { AtomicU32::new(0) }; COUNT + 3];
+const _: () = assert!(channel::POSE_TILT == COUNT && channel::POSE_DROP == COUNT + 1 && channel::POSE_LENS == COUNT + 2);
+/// Más cerca que esto de tus ojos taparía la vista, y se quita de en medio: del todo y nada.
+const CLOSE: [f32; 2] = [0.5, 0.72];
 static KEEPER: Mutex<Option<Keeper>> = Mutex::new(None);
 
 /// Un valor de su postura.
 pub fn pose(i: usize) -> f32 {
     POSE.get(i).map_or(0.0, |v| f32::from_bits(v.load(Ordering::Relaxed)))
+}
+fn set(i: usize, v: f32) {
+    POSE[i].store(v.to_bits(), Ordering::Relaxed);
+}
+/// Lo que se encoge lo que se dibuja con tu mano (0, nada) para que case con el mundo.
+pub fn shrink(much: f32) {
+    set(channel::POSE_LENS, if much.is_finite() { much.clamp(-4.0, 0.95) } else { 0.0 });
 }
 
 /// Por dónde se te ve pasar: el juego te mueve veinte veces por segundo y te
@@ -71,9 +82,20 @@ struct Keeper {
     hurt: f32,
 }
 
-/// Un fotograma tuyo, con lo que cuenta el pack de ti. `pos` son tus pies, y `hurt`
-/// lo que te queda de estar rojo por un golpe.
-pub fn see(actor: usize, a: &[f32], pos: V3, flags: u32, kills: u32, hurt: f32) {
+/// Lo que hace falta saber de ti, además de por dónde andas.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct You {
+    /// Tus bajas, y lo que te queda de estar rojo por un golpe.
+    pub kills: u32,
+    pub hurt: f32,
+    /// Hacia dónde miras, si se sabe: cuánto hacia abajo y hacia qué lado.
+    pub view: Option<[f32; 2]>,
+    pub mood: Mood,
+}
+
+/// Un fotograma tuyo, con lo que cuenta el pack de ti. `pos` son tus pies.
+pub fn see(actor: usize, a: &[f32], pos: V3, flags: u32, you: You) {
+    let You { kills, hurt, .. } = you;
     let (Some(&body), Some(&life)) = (a.get(channel::BODY), a.get(channel::LIFE)) else { return };
     let clock = life * 20.0;
     let which = wardrobe::worn(Slot::Pet);
@@ -91,6 +113,11 @@ pub fn see(actor: usize, a: &[f32], pos: V3, flags: u32, kills: u32, hurt: f32) 
     if dt <= 0.0 {
         return;
     }
+    #[cfg(feature = "dev")]
+    if WAY.swap(false, Ordering::Relaxed) {
+        let turn = super::parts::Who::of(actor).and_then(super::parts::turn);
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = format!("{turn:?} {:?}\n{}", you.view, crate::dev::callers());
+    }
     let step = k.glide.step(pos, clock);
     let (cheer, ouch) = (kills != k.kills, hurt > k.hurt + 0.5);
     (k.kills, k.hurt) = (kills, hurt);
@@ -99,15 +126,53 @@ pub fn see(actor: usize, a: &[f32], pos: V3, flags: u32, kills: u32, hurt: f32) 
     if let Some(act) = ACT.lock().unwrap_or_else(|e| e.into_inner()).take() {
         p.brain.play(act);
     }
-    let shown = p.step(&Sight { dt, step, body, ground: flags & flag::ON_GROUND != 0, sneak: flags & flag::SNEAKING != 0, cheer, hurt: ouch });
-    for (to, v) in POSE.iter().zip(shown) {
-        to.store(v.to_bits(), Ordering::Relaxed);
+    // Con tus ojos el juego te pone mirando al sur mientras te dibuja: vale hacia dónde
+    // miras. Desde fuera, el cuerpo nunca se queda tan atrás de la cabeza.
+    let first = flags & flag::FIRST_PERSON != 0;
+    let [tilt, view] = you.view.unwrap_or([0.0, body]);
+    let body = if first { view } else { body };
+    let turned = ((view - body + 180.0).rem_euclid(360.0) - 180.0).clamp(-90.0, 90.0);
+    let shown = p.step(&Sight { dt, step, body, turned, nod: tilt, first, ground: flags & flag::ON_GROUND != 0, sneak: flags & flag::SNEAKING != 0, mood: you.mood, cheer, hurt: ouch });
+    for (i, v) in shown.iter().enumerate() {
+        set(i, *v);
+    }
+    // Con tus ojos, lo lejos que dice el juego que estás de la cámara es lo que han bajado.
+    let drop = if first { a.get(channel::FAR).map_or(0.0, |far| far.clamp(0.0, 1.5)) } else { 0.0 };
+    set(channel::POSE_TILT, tilt);
+    set(channel::POSE_DROP, drop * PIXELS);
+    if first {
+        // En tu cabeza o en tu hombro no la verías: verías solo una mancha.
+        let [x, y, z] = p.brain.seen();
+        let far = (x * x + z * z + (y - super::world::EYES + drop).powi(2)).sqrt();
+        // Y sin saber hacia dónde miras saldría en cualquier parte.
+        let room = if p.brain.perched || you.view.is_none() { 0.0 } else { ((far - CLOSE[0]) / (CLOSE[1] - CLOSE[0])).clamp(0.0, 1.0) };
+        set(SIZE, pose(SIZE) * room);
     }
 }
 
 /// Lo que se le manda hacer desde fuera, para verla.
 #[cfg(feature = "dev")]
 pub static ACT: Mutex<Option<lex_cosmetics::pets::brain::Act>> = Mutex::new(None);
+
+/// Quién llama cuando el pack pregunta por ella, y hacia dónde dice el juego que miras.
+#[cfg(feature = "dev")]
+static WAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "dev")]
+static SEEN: Mutex<String> = Mutex::new(String::new());
+#[cfg(feature = "dev")]
+pub fn way() -> String {
+    WAY.store(true, Ordering::Relaxed);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    std::mem::take(&mut *SEEN.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Dónde está, desde tus pies, y cómo se dibuja.
+#[cfg(feature = "dev")]
+pub fn describe() -> String {
+    let keeper = KEEPER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = keeper.as_ref().and_then(|k| k.puppet.as_ref()) else { return "ninguna".into() };
+    format!("sitio {:?} posada {} grados {:.1} baja {:.2} encoge {:.3} tamaño {:.3} postura {:.2?}", p.brain.seen(), p.brain.perched, pose(COUNT), pose(COUNT + 1), pose(COUNT + 2), pose(SIZE), (0..8).map(pose).collect::<Vec<_>>())
+}
 
 #[cfg(test)]
 mod tests {

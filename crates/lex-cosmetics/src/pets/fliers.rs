@@ -384,10 +384,11 @@ fn bone_bat() -> Model {
 
 // --- la lista ---
 
-const PROUD: &[(Act, f32)] = &[(Act::Roar, 1.2), (Act::Fire, 1.4), (Act::Circle, 1.2), (Act::Loop, 0.9), (Act::Flutter, 0.9), (Act::Stretch, 0.8), (Act::Shake, 0.6)];
-const NIGHT: &[(Act, f32)] = &[(Act::Roar, 1.2), (Act::Loop, 1.1), (Act::Flutter, 1.3), (Act::Circle, 1.2), (Act::Stretch, 0.9), (Act::Shake, 0.8)];
+const HEAVY: &[(Act, f32)] = &[(Act::Roar, 1.3), (Act::Fire, 1.0), (Act::Stretch, 1.1), (Act::Stroll, 1.2)];
+const SWIFT: &[(Act, f32)] = &[(Act::Fire, 1.6), (Act::Flutter, 0.8), (Act::Shake, 0.8), (Act::Stroll, 1.3)];
+const NIGHT: &[(Act, f32)] = &[(Act::Loop, 0.8), (Act::Roar, 1.0), (Act::Shake, 0.9), (Act::Stroll, 1.4)];
 pub static ALL: [Pet; 3] = [
-    pet("pet-eclipsewyvern", "Guiverno del Olvido", shines(beats(temper(Nature::Flyer, PROUD, 1.35, 1.4, 0.57), 0.62), Star::Curl, 32.0), Rig::Wyvern(OBLIVION), oblivion),
-    pet("pet-infernowyvern", "Guiverno Infernal", shines(beats(temper(Nature::Flyer, PROUD, 1.22, 1.3, 0.53), 1.5), Star::Orbit, 19.0), Rig::Wyvern(INFERNO), inferno),
+    pet("pet-eclipsewyvern", "Guiverno del Olvido", shines(beats(temper(Nature::Flyer, HEAVY, 1.35, 1.4, 0.57), 0.62), Star::Curl, 32.0), Rig::Wyvern(OBLIVION), oblivion),
+    pet("pet-infernowyvern", "Guiverno Infernal", shines(beats(temper(Nature::Flyer, SWIFT, 1.22, 1.3, 0.53), 1.5), Star::Orbit, 19.0), Rig::Wyvern(INFERNO), inferno),
     pet("pet-bonebat", "Murciélago de Huesos", shines(beats(temper(Nature::Flyer, NIGHT, 1.3, 1.4, 0.52), 1.5), Star::Hang, 24.0), Rig::Wyvern(BONEBAT), bone_bat),
 ];

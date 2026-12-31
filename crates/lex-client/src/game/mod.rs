@@ -2,6 +2,7 @@
 
 pub mod arrows;
 pub mod attack;
+pub mod calm;
 pub mod crowd;
 pub mod effects;
 pub mod hands;

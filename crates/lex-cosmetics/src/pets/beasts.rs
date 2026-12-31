@@ -493,10 +493,10 @@ fn fissured(r: Ramp, hot: Ramp, seed: u32) -> Paint {
 
 // --- la lista ---
 
-const WILD: &[(Act, f32)] = &[(Act::Sniff, 1.1), (Act::Lie, 0.9), (Act::Roar, 1.3), (Act::Shake, 1.0), (Act::Stretch, 0.8), (Act::Stroll, 1.4), (Act::Circle, 0.7), (Act::Sleep, 0.8)];
+const WILD: &[(Act, f32)] = &[(Act::Lie, 1.0), (Act::Stretch, 1.1), (Act::Roar, 1.3), (Act::Sniff, 0.9), (Act::Shake, 0.8), (Act::Stroll, 1.5), (Act::Sleep, 0.8)];
 /// Lo que hace subido al hombro.
 const RAM: &[(Act, f32)] = &[(Act::Roar, 1.0), (Act::Shake, 1.0), (Act::Sniff, 1.3), (Act::Sleep, 0.7)];
-const HELL: &[(Act, f32)] = &[(Act::Howl, 1.2), (Act::Fire, 1.5), (Act::Roar, 1.0), (Act::Sit, 1.0), (Act::Lie, 0.9), (Act::Dig, 0.9), (Act::Pounce, 1.1), (Act::Chase, 0.9), (Act::Shake, 0.8), (Act::Scratch, 0.5), (Act::Stroll, 1.3), (Act::Sleep, 0.9)];
+const HELL: &[(Act, f32)] = &[(Act::Howl, 1.3), (Act::Fire, 1.4), (Act::Sit, 1.1), (Act::Lie, 0.9), (Act::Dig, 1.0), (Act::Chase, 0.7), (Act::Scratch, 0.6), (Act::Stroll, 1.3), (Act::Sleep, 0.9)];
 
 pub static ALL: [Pet; 3] = [
     pet("pet-obsidian", "Bestia de Obsidiana", shines(temper(Nature::Walker, WILD, 1.42, 0.0, 0.66), Star::Rake, 20.0), Rig::Beast(KILN), obsidian),

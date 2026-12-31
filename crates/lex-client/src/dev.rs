@@ -462,6 +462,16 @@ fn run(line: &str, dir: &Path) -> String {
             return format!("{:?}", on.map(|i| of(slot)[i].id));
         }
         // Lo que tiene que hacer la mascota: Sit, Roar, Fire…
+        "mascota" => return crate::game::pet::describe(),
+        "camino" => return crate::game::pet::way(),
+        // Dónde tiene el juego la cámara, visto desde lo que recibe al dibujar tu mano.
+        "ojos" => {
+            use crate::game::held;
+            let me = crate::game::world::with(|w| w.me.as_ref().map(|m| m.pos)).unwrap_or_default();
+            *held::SEEK.lock().unwrap_or_else(|e| e.into_inner()) = Some([me[0], me[1] + crate::game::world::EYES, me[2]]);
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            return std::mem::take(&mut *held::SOUGHT.lock().unwrap_or_else(|e| e.into_inner()));
+        }
         "acto" => {
             let all = lex_cosmetics::pets::brain::Act::ALL;
             *crate::game::pet::ACT.lock().unwrap_or_else(|e| e.into_inner()) = all.into_iter().find(|a| Some(&format!("{a:?}").as_str()) == rest.first());

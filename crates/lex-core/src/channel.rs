@@ -34,8 +34,14 @@ pub const KILL: u32 = 6;
 /// estar el suelo del efecto. (4) → a qué tamaño: de cerca, más pequeño, para que
 /// ocupe siempre lo mismo en la pantalla.
 pub const HIT: u32 = 7;
-/// (cuál) → un valor de la postura de tu mascota.
+/// (cuál) → un valor de la postura de tu mascota. Detrás del último, lo que hace falta para
+/// verla con tus ojos, que al pack el juego no se lo cuenta: los grados que miras hacia
+/// abajo, lo que han bajado tus ojos al agacharte, y lo que se encoge lo que se dibuja con
+/// tu mano, que lleva su propia lente.
 pub const POSE: u32 = 8;
+pub const POSE_TILT: usize = 96;
+pub const POSE_DROP: usize = 97;
+pub const POSE_LENS: usize = 98;
 /// Cada flecha que se dibuja, en cada fotograma. (0, x, y, z) → con qué diseño la has
 /// tirado, desde 1; 0 si no es tuya. (1) → lo rápido que va, de 0 a 1.
 pub const ARROW: u32 = 9;

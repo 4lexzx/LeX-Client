@@ -399,20 +399,18 @@ impl Rope {
                     held = within(held, f.dir(aim([0.0; 2])), 80.0);
                 }
                 let mut angles = bearing(f.local(held));
-                if c.loose.is_none() {
-                    // La misma dirección se escribe de dos maneras: al pasar por la
-                    // vertical sigue por la que iba, sin girar sobre sí mismo.
-                    let was = self.last[i];
-                    let near = |a: P2| [was[0] + turn(a[0] - was[0]), was[1] + turn(a[1] - was[1])];
-                    let far = |a: P2| (a[0] - was[0]).abs() + (a[1] - was[1]).abs();
-                    let (one, two) = (near(angles), near([180.0 - angles[0], angles[1] + 180.0]));
-                    let to = if far(two) < far(one) { two } else { one };
-                    let most = 1700.0 * h;
-                    let by = |k: usize| was[k] + (to[k] - was[k]).clamp(-most, most);
-                    angles = [by(0).clamp(-128.0, 128.0), turn(by(1))];
-                    held = f.dir(aim(angles));
-                    self.last[i] = angles;
-                }
+                // La misma dirección se escribe de dos maneras: al pasar por la vertical
+                // sigue por la que iba, sin girar sobre sí mismo.
+                let was = self.last[i];
+                let near = |a: P2| [was[0] + turn(a[0] - was[0]), was[1] + turn(a[1] - was[1])];
+                let far = |a: P2| (a[0] - was[0]).abs() + (a[1] - was[1]).abs();
+                let (one, two) = (near(angles), near([180.0 - angles[0], angles[1] + 180.0]));
+                let to = if far(two) < far(one) { two } else { one };
+                let most = 1700.0 * h;
+                let by = |k: usize| was[k] + (to[k] - was[k]).clamp(-most, most);
+                angles = [by(0).clamp(-128.0, 128.0), turn(by(1))];
+                held = f.dir(aim(angles));
+                self.last[i] = angles;
                 self.spin[i] = times(minus(held, old), 1.0 / h);
                 self.dir[i] = held;
                 (rest[i * 2], rest[i * 2 + 1]) = (angles[0], angles[1]);
@@ -474,6 +472,7 @@ pub struct Puppet {
     /// Lo que buscaba la cola, y lo que le falta para lo que busca ahora.
     sought: [f32; LINKS * 2],
     slack: [f32; LINKS * 2],
+    slack_v: [f32; LINKS * 2],
     rope: Rope,
     neck: [[Spring; 2]; 3],
     /// Por dónde va cada trozo del cuerpo largo, en bloques desde tus pies.
@@ -498,6 +497,7 @@ impl Puppet {
             turned: false,
             sought: [0.0; LINKS * 2],
             slack: [0.0; LINKS * 2],
+            slack_v: [0.0; LINKS * 2],
             rope: Rope::default(),
             neck: Default::default(),
             trail: [[0.0; 3]; PIECES + 1],
@@ -527,6 +527,10 @@ impl Puppet {
                 return &self.shown;
             }
         };
+        if let Some(f) = m.flip() {
+            // El cuerpo entero, con su cabeza, sus patas y lo que lleve puesto.
+            to[BODY_P] -= f.turned;
+        }
         self.neck(&mut to, dt);
         self.settle(&to, dt);
         if let Rig::Crawler(b) = self.rig {
@@ -535,7 +539,7 @@ impl Puppet {
         if b.link > 0.0 {
             self.tail(&b, &to, s, dt);
         }
-        self.place(s.body, self.brain.at);
+        self.place(s.body, self.brain.seen());
         self.fresh = false;
         &self.shown
     }
@@ -606,7 +610,7 @@ impl Puppet {
 
     /// Los ejes de la raíz, en píxeles del modelo.
     fn home(&self, size: f32) -> Frame {
-        Frame::facing(times(self.brain.at, PIXELS / size), self.brain.yaw)
+        Frame::facing(times(self.brain.seen(), PIXELS / size), self.brain.yaw)
     }
 
     /// La cola, colgada de la grupa ya colocada. En las de túnica es la tela, que
@@ -662,9 +666,14 @@ impl Puppet {
         // Al cambiar de cosa no busca lo nuevo de golpe.
         for i in 0..LINKS * 2 {
             if self.turned {
-                self.slack[i] = self.sought[i] - rest[i];
+                (self.slack[i], self.slack_v[i]) = (self.sought[i] - rest[i], 0.0);
             }
-            self.slack[i] *= (-9.0 * dt).exp();
+            if hangs {
+                self.slack[i] *= (-9.0 * dt).exp();
+            } else {
+                self.slack_v[i] -= (self.slack[i] * 169.0 + self.slack_v[i] * 26.0) * dt;
+                self.slack[i] += self.slack_v[i] * dt;
+            }
             rest[i] += self.slack[i];
         }
         self.sought = rest;
@@ -877,14 +886,14 @@ pub(super) fn wings(m: &Brain, fly: f32, show: f32, phase: f32) -> [f32; 8] {
     let at = |late: f32| (phase * TAU - late).sin();
     let (up, elbow, wrist, tip) = (at(0.0), at(0.75), at(1.2), at(1.75));
     let c = m.clock;
-    let power = 1.0 - ease(5.5, 7.5, m.speed()) * 0.35;
+    let power = 1.0 - ease(5.5, 7.5, m.drift) * 0.35;
     // Plegadas también respiran, y cada pocos segundos se recolocan.
     let turn = (c * 0.17).fract();
     let fuss = ease(0.8, 0.88, turn) * (1.0 - ease(0.9, 1.0, turn));
     let breath = (c * 2.1).sin();
     let folded = [34.0 + breath * 2.4 + fuss * 20.0, 62.0 - breath * 1.6 - fuss * 22.0, 8.0 + fuss * (c * 21.0).sin() * 5.0, 96.0 - fuss * 30.0, fuss * 0.22, breath * 3.0, (c * 2.1 - 0.7).sin() * 4.0, 0.0];
     let bank = (m.spin * 0.05 + m.lean[1].x * 0.35).clamp(-16.0, 16.0);
-    let flying = [8.0 + up * 43.0 * power, 4.0 - up * 11.0 + m.speed() * 1.4, at(0.45) * 13.0, 6.0 + (1.0 - elbow) * 16.0 * power, 1.0, -wrist * 24.0 * power, -tip * 30.0 * power, bank];
+    let flying = [8.0 + up * 43.0 * power, 4.0 - up * 11.0 + m.drift * 1.4, at(0.45) * 13.0, 6.0 + (1.0 - elbow) * 16.0 * power, 1.0, -wrist * 24.0 * power, -tip * 30.0 * power, bank];
     let shiver = (c * 30.0).sin();
     let raised = [47.0 + shiver * 1.8, -8.0, -10.0 + (c * 23.0).sin() * 2.0, 8.0, 1.0, 5.0 + (c * 26.0).sin() * 3.0, 9.0 + shiver * 4.0, 0.0];
     let k = fly.max(show);

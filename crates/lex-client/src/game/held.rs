@@ -26,6 +26,7 @@ const REST: [f32; 3] = [0.56, -0.52, -0.72];
 
 static REAL: [Original; 2] = [const { Original::new() }; 2];
 static FLAT: Original = Original::new();
+static EYES: Original = Original::new();
 /// De cada mano: tamaño (cero, como venga), a la derecha, arriba y adelante.
 static HOW: [[AtomicU32; 4]; 2] = [const { [const { AtomicU32::new(0) }; 4] }; 2];
 
@@ -88,6 +89,57 @@ unsafe extern "system" fn flat(this: usize, context: usize, actor: usize, stack:
     unsafe { FLAT.get::<Draw>()(this, context, actor, stack, e, f, g, h) }
 }
 
+/// El juego va a dibujar lo que ves de ti. Nada más empezar pone a cero hacia dónde miras, y
+/// hay cosas del pack que lo necesitan.
+unsafe extern "system" fn eyes(this: usize, context: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) -> usize {
+    crate::log::guard("tus ojos", super::world::glance);
+    #[cfg(feature = "dev")]
+    if let Some(want) = SEEK.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        *SOUGHT.lock().unwrap_or_else(|e| e.into_inner()) = seek([this, context], want);
+    }
+    unsafe { EYES.get::<Draw>()(this, context, c, d, e, f, g, h) }
+}
+
+/// Busca dónde tiene el juego apuntado un sitio, desde lo que recibe al dibujar tu mano.
+#[cfg(feature = "dev")]
+pub static SEEK: std::sync::Mutex<Option<[f32; 3]>> = std::sync::Mutex::new(None);
+#[cfg(feature = "dev")]
+pub static SOUGHT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+#[cfg(feature = "dev")]
+fn seek(from: [usize; 2], want: [f32; 3]) -> String {
+    let block = |at: usize, n: usize| {
+        let mut raw = vec![0u8; n];
+        memory::read_into(at, &mut raw).then_some(raw)
+    };
+    let hits = |raw: &[u8]| -> Vec<(usize, f32)> {
+        let v: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        v.windows(3).enumerate().filter(|(_, w)| (w[0] - want[0]).abs() < 0.03 && (w[2] - want[2]).abs() < 0.03 && (w[1] - want[1]).abs() < 1.0).map(|(i, w)| (i * 4, w[1] - want[1])).collect()
+    };
+    let pointers = |raw: &[u8]| -> Vec<(usize, usize)> {
+        raw.chunks_exact(8).enumerate().filter_map(|(i, c)| Some((i * 8, u64::from_le_bytes(c.try_into().ok()?) as usize))).filter(|(_, p)| (0x1_0000_0000..0x7FF0_0000_0000).contains(p) && p % 8 == 0).collect()
+    };
+    let mut out = String::new();
+    for (name, at) in ["esto", "contexto"].into_iter().zip(from) {
+        let Some(raw) = block(at, 0x600) else { continue };
+        for (o, y) in hits(&raw) {
+            out += &format!("{name}+{o:x} ({y:+.3})\n");
+        }
+        for (a, p) in pointers(&raw) {
+            let Some(raw) = block(p, 0x1000).or_else(|| block(p, 0x200)) else { continue };
+            for (o, y) in hits(&raw) {
+                out += &format!("{name}+{a:x} -> +{o:x} ({y:+.3})\n");
+            }
+            for (b, p) in pointers(&raw[..raw.len().min(0x600)]) {
+                let Some(raw) = block(p, 0x800).or_else(|| block(p, 0x100)) else { continue };
+                for (o, y) in hits(&raw) {
+                    out += &format!("{name}+{a:x} -> +{b:x} -> +{o:x} ({y:+.3})\n");
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Lo que se elige en el módulo, en bloques, para la derecha y la izquierda.
 pub fn configure(hands: [Option<[f32; 4]>; 2]) {
     for (to, how) in HOW.iter().zip(hands) {
@@ -106,6 +158,9 @@ pub fn install(base: usize, held: &Held) {
     }
     if let Err(e) = unsafe { inline::install((base + held.flat as usize) as *const u8, flat as *const (), &FLAT) } {
         warning!("el arma del juego se verá detrás de la tuya: {e:?}");
+    }
+    if let Err(e) = unsafe { inline::install((base + held.eyes as usize) as *const u8, eyes as *const (), &EYES) } {
+        warning!("con tus ojos, la mascota irá un fotograma por detrás: {e:?}");
     }
 }
 

@@ -24,8 +24,10 @@ fn jolt(clock: f32, every: f32, long: f32, seed: u32) -> (f32, f32) {
 
 pub(super) fn wyvern(b: &Beast, m: &Brain) -> Pose {
     let (t, c) = (m.since, m.clock);
-    let v = m.speed();
-    let hover = 1.0 - ease(1.5, 5.4, v);
+    let v = m.drift;
+    // Para el rizo se tumba en el aire, como si volara deprisa.
+    let flip = m.flip().unwrap_or_default();
+    let hover = (1.0 - ease(1.5, 5.4, v)) * (1.0 - flip.level);
     let beat = m.flap * TAU;
     let gaze = [m.gaze[0].x, m.gaze[1].x];
     let lead = (m.spin * 0.06).clamp(-26.0, 26.0);
@@ -69,8 +71,9 @@ pub(super) fn wyvern(b: &Beast, m: &Brain) -> Pose {
         // Un tonel, con las alas recogidas.
         Act::Flutter => {
             let u = m.part();
-            out[BODY_R] = 360.0 * ease(0.12, 0.88, u);
-            tuck = during(u, 0.08, 0.9, 0.2);
+            // Se ladea un pelo hacia el otro lado, gira, y al acabar se pasa y vuelve.
+            out[BODY_R] = 360.0 * (1.034 * ease(0.14, 0.8, u) - 0.034 * ease(0.8, 1.0, u)) - 15.0 * ease(0.0, 0.16, u) * (1.0 - ease(0.16, 0.36, u));
+            tuck = during(u, 0.08, 0.86, 0.2);
             own = -8.0 * tuck;
         }
         Act::Stretch => {
@@ -87,7 +90,16 @@ pub(super) fn wyvern(b: &Beast, m: &Brain) -> Pose {
             head[2] = -26.0 * (w - 0.9).sin() * on;
             tail = Sway { wave: 16.0 * on + 4.0, beat: w - 1.4, late: 0.55, ..tail };
         }
-        Act::Loop => own = -360.0 * ease(0.0, 1.0, m.part()),
+        Act::Loop => {
+            // Un aletazo para entrar, la vuelta planeando con el cuello y la cola curvados
+            // por el aro, y al salir frena abriendo las alas.
+            neck[0] = -20.0 * flip.tuck - 12.0 * flip.open;
+            head[0] = 10.0 * flip.open;
+            arch *= 1.0 - flip.tuck;
+            out[JAW] += 24.0 * flip.open;
+            show = 0.7 * flip.open;
+            tail = Sway { lift: 22.0 * flip.tuck, wave: 9.0 * b.wag * (1.0 - 0.6 * flip.tuck), ripple: 7.0 - 4.0 * flip.tuck, ..tail };
+        }
         Act::Star if m.doing(Star::Orbit) => {
             // Vueltas a toda velocidad, ladeado como un halcón; al final frena de golpe
             // abriendo las alas y escupe fuego.
@@ -123,9 +135,9 @@ pub(super) fn wyvern(b: &Beast, m: &Brain) -> Pose {
     }
     // Erguido cuando flota y tumbado hacia delante cuando corre.
     let calm = (-b.tilt * hover - 8.0 - m.climb * 3.0 - m.lean[0].x * 0.3).clamp(-b.tilt - 16.0, 32.0) + (beat - 0.3).sin() * 3.5;
-    let pitch = calm + if m.act == Act::Loop { 0.0 } else { own };
+    let pitch = calm + own;
     out[BODY_Y] = -beat.cos() * 1.3 + (c * 1.3).sin() * 0.5;
-    out[BODY_P] = calm + own;
+    out[BODY_P] = pitch;
     out[BODY_R] += (bank - m.spin * 0.13 - m.lean[1].x * 0.6).clamp(-40.0 - bank.abs(), 40.0 + bank.abs()).clamp(-62.0, 62.0) + (c * 0.9).sin() * 2.5;
     out[BODY_W] = (c * 0.57).sin() * 6.0 * hover;
     let rear = 10.0 * hover + (beat - 0.7).sin() * 5.0;
@@ -142,6 +154,8 @@ pub(super) fn wyvern(b: &Beast, m: &Brain) -> Pose {
     }
     tail.put(b, &mut out);
     let mut w = wings(m, 1.0 - tuck * 0.75, show, m.flap);
+    let glide = [16.0, 12.0, -5.0, 8.0, 1.0, -8.0, -10.0, w[7]];
+    w = std::array::from_fn(|i| w[i] + (glide[i] - w[i]) * flip.tuck);
     if hung > 0.0 {
         let breath = (c * 1.9).sin();
         let shut = [-76.0 + breath * 3.0 + peek * 30.0, 16.0, 0.0, 0.0, 1.0, -34.0 - breath * 3.0 + peek * 16.0, -40.0 + peek * 22.0 + (c * 1.9 - 0.7).sin() * 3.0, 0.0];
@@ -163,7 +177,7 @@ pub(super) fn wyvern(b: &Beast, m: &Brain) -> Pose {
 
 pub(super) fn bird(_: &Beast, m: &Brain) -> Pose {
     let (t, c) = (m.since, m.clock);
-    let v = m.speed();
+    let v = m.drift;
     let fly = m.fly.x.clamp(0.0, 1.0);
     let beat = m.flap * TAU;
     let hover = 1.0 - ease(1.0, 4.6, v);
@@ -309,9 +323,6 @@ pub(super) fn bird(_: &Beast, m: &Brain) -> Pose {
     for i in 0..2 {
         hang(&mut out, i + 2, [16.0, -14.0, 0.0], 0.0, body);
     }
-    if m.act == Act::Loop {
-        air[BODY_P] -= 360.0 * ease(0.0, 1.0, m.part());
-    }
     let mut all: Pose = std::array::from_fn(|i| out[i] + (air[i] - out[i]) * fly);
     let open = open + (1.0 - open) * fly;
     let seat = if m.perched { 1.0 - fly } else { 0.0 };
@@ -321,9 +332,8 @@ pub(super) fn bird(_: &Beast, m: &Brain) -> Pose {
     let glide = ease(5.4, 7.4, v);
     let power = 1.0 - glide * 0.4;
     // El ala: cada parte llega más tarde que la anterior, y al subir se encoge.
-    let turn = if m.perched && fly < 0.01 { t * 26.0 } else { beat };
-    let at = |late: f32| (turn - late).sin();
-    let rise = (turn - 0.2).cos().max(0.0);
+    let at = |late: f32| (beat - late).sin();
+    let rise = (beat - 0.2).cos().max(0.0);
     all[WING] = (15.0 + at(0.0) * 52.0 * power) * open - 62.0 * (1.0 - open);
     all[WING + 1] = (v * 1.6 + rise * 14.0 - 4.0) * open + 66.0 * (1.0 - open);
     all[WING + 2] = at(0.5) * 12.0 * open;
@@ -340,7 +350,7 @@ pub(super) fn bird(_: &Beast, m: &Brain) -> Pose {
 
 pub(super) fn spirit(_: &Beast, m: &Brain) -> Pose {
     let (t, c) = (m.since, m.clock);
-    let v = m.speed();
+    let v = m.drift;
     let mut out = [0.0; COUNT];
     out[BODY_Y] = (c * 1.5).sin() * 1.1 + (c * 0.67).sin() * 0.6;
     out[BODY_P] = (v * 3.6 + m.lean[0].x * 0.9).clamp(-26.0, 34.0) + (c * 0.9).sin() * 5.0;
@@ -373,7 +383,6 @@ pub(super) fn spirit(_: &Beast, m: &Brain) -> Pose {
             out[JAW] = 0.9 * boom;
             out[BODY_R] += (t * 70.0).sin() * 4.0 * suck * suck;
         }
-        Act::Loop => out[BODY_P] += 360.0 * ease(0.0, 1.0, m.part()),
         Act::Flutter => out[BODY_W] = 360.0 * ease(0.0, 1.0, m.part()),
         Act::Sleep => {
             out[BODY_Y] -= 2.0;
@@ -397,7 +406,7 @@ pub(super) fn reaper(b: &Beast, m: &Brain) -> Pose {
     let digs = m.temper.nature == Nature::Ghost;
     let low = m.crouch.x.clamp(0.0, 1.0);
     let (rise, fall) = ((m.climb * 0.22).clamp(0.0, 1.0), (-m.climb * 0.22).clamp(0.0, 1.0));
-    let v = m.speed();
+    let v = m.drift;
     let go = ease(0.4, 3.6, v);
     let gaze = [m.gaze[0].x, m.gaze[1].x];
     let lead = (m.spin * 0.07).clamp(-28.0, 28.0);

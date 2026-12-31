@@ -194,7 +194,7 @@ fn bats(m: &mut Model) {
     }
 }
 
-const LORD: &[(Act, f32)] = &[(Act::Sit, 1.4), (Act::Preen, 1.6), (Act::Roar, 1.1), (Act::Shake, 0.7), (Act::Flutter, 0.9), (Act::Sleep, 0.5)];
+const LORD: &[(Act, f32)] = &[(Act::Sit, 1.4), (Act::Preen, 1.6), (Act::Roar, 1.1), (Act::Shake, 0.7), (Act::Flutter, 0.9), (Act::Loop, 0.9), (Act::Sleep, 0.5)];
 const VAIN: Temper = shines(beats(temper(Nature::Lander, LORD, 1.1, 1.1, 0.51), 1.25), Star::Cloak, 17.0);
 
 pub static ALL: [Pet; 1] = [pet("pet-vampirecat", "Gato Vampiro", VAIN, Rig::Caped(VAMPIRE), vampire_cat)];

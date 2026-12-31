@@ -267,9 +267,9 @@ pub fn speed() -> Model {
             ],
         );
         // De pie salen hacia fuera, abiertas; en marcha, rectas hacia atrás.
-        let pitch = form(g, [(y - 15.0) * 9.0 + luck(60.0) * 30.0 - 10.0, luck(60.0) * 8.0 - 4.0, -62.0 + falling() * 128.0, M::N(28.0), M::N(-88.0)]);
+        let pitch = form(g, [(y - 15.0) * 9.0 + luck(60.0) * 30.0 - 10.0, luck(60.0) * 8.0 - 4.0, -62.0 + falling() * 128.0, M::N(28.0), luck(60.0) * 7.0 - 91.5]);
         let yaw = form(g, [x * 15.0 + luck(80.0) * 24.0 - 12.0, luck(80.0) * 8.0 - 4.0, M::N(x * 4.0), M::N(x * 11.0), M::N(x * 2.0)]);
-        let long = form(g, [&on * (0.26 + &blow * 0.5), 0.72 + luck(10.0) * 0.5, 0.5 + luck(10.0) * 0.3, &on * 0.22, M::N(0.42)]);
+        let long = form(g, [&on * (0.26 + &blow * 0.5), 0.72 + luck(10.0) * 0.5, 0.5 + luck(10.0) * 0.3, &on * 0.22, 0.34 + luck(10.0) * 0.16]);
         let name = format!("auRacha{i}");
         let b = placed(&mut m, &name, at, [pitch, yaw, M::N(0.0)], M::N(1.0));
         let fat = form(g, [&on * (0.62 + &blow * 0.4), M::N(0.92), M::N(0.8), &on * 0.5, M::N(0.34)]).to_string();

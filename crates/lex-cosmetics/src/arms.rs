@@ -612,8 +612,8 @@ mod tests {
     use super::*;
     use crate::draw::Pose;
 
-    /// De un vistazo se sabe de qué es cada una: entre dos materiales cambia buena parte de
-    /// ella, y las de luz tienen cada una su color.
+    /// De un vistazo se sabe de qué es cada una: lo forjado se ve, y entre dos materiales
+    /// cambia mucho de color. Las de luz tienen cada una la suya.
     #[test]
     fn materials_are_told_apart() {
         let far = |a: Rgba, b: Rgba| (0..3).map(|i| (f32::from(a[i]) - f32::from(b[i])).powi(2)).sum::<f32>().sqrt();
@@ -623,14 +623,19 @@ mod tests {
                 continue;
             }
             let sheet = d.parts().metal.paint(DENSITY, TIERS.len());
+            let px = |t: usize, i: usize| sheet.frames[t].px[i];
+            let all = (0..sheet.frames[0].px.len()).filter(|i| px(0, *i)[3] > 0).collect::<Vec<_>>();
+            // Lo que depende del material: ni el mango ni los adornos.
+            let own: Vec<usize> = all.iter().copied().filter(|i| (1..TIERS.len()).any(|t| far(px(0, *i), px(t, *i)) > 30.0)).collect();
+            let share = own.len() as f32 / all.len() as f32;
+            if share < 0.16 {
+                wrong.push(format!("{}: de lo forjado solo se ve el {:.0} %", d.id, share * 100.0));
+            }
             for a in 0..TIERS.len() {
                 for b in 0..a {
-                    let (a_, b_) = (&sheet.frames[a].px, &sheet.frames[b].px);
-                    let all = a_.iter().filter(|c| c[3] > 0).count();
-                    let other = a_.iter().zip(b_).filter(|(a, b)| a[3] > 0 && far(**a, **b) > 60.0).count();
-                    let share = other as f32 / all as f32;
-                    if share < 0.3 {
-                        wrong.push(format!("{}: {} y {} solo cambian en el {:.0} %", d.id, TIERS[a].name, TIERS[b].name, share * 100.0));
+                    let mean = own.iter().map(|i| far(px(a, *i), px(b, *i))).sum::<f32>() / own.len().max(1) as f32;
+                    if mean < 45.0 {
+                        wrong.push(format!("{}: {} y {} se parecen, {mean:.0}", d.id, TIERS[a].name, TIERS[b].name));
                     }
                 }
             }

@@ -8,15 +8,17 @@
 //! Con tus ojos va pegado a la vista y repite, giro a giro, lo que hace Java con lo que
 //! llevas en la mano; desde fuera cuelga del puño.
 //!
-//! Abrir un archivo le cuesta al juego unas centésimas: por eso todos los diseños de una
-//! herramienta van en el mismo, uno al lado de otro, y los dibujos de su luz debajo.
+//! Abrir un archivo le cuesta al juego unas centésimas, y montar un modelo también: por eso
+//! todos los diseños de una herramienta van en el mismo dibujo, uno al lado de otro, con su
+//! luz debajo, y lo que brilla son huesos aparte del mismo modelo. A lo que se lleva en la
+//! mano el juego no le deja mover el dibujo: usa ese hueco para el brillo de los
+//! encantamientos. La luz va quieta, y lo que se mueve son sus piezas.
 //!
-//! Variables del arma: `lex_d` el diseño, desde 1, y `lex_f` a qué altura está el dibujo de su
-//! luz; `lex_k` la mano (1 derecha, −1 izquierda); `lex_ps` y `lex_px`, `lex_py`, `lex_pz` lo
-//! que pide «Objeto en la mano», y `lex_pe` lo que baja al cambiar de objeto; `lex_t` por dónde
-//! va el golpe, y `lex_g` y `lex_j` las dos curvas de Java que salen de él; `lex_l` lo tensado
-//! con la curva de Java y `lex_o` lo que tiembla. Las que usan los modelos: `lex_swing`,
-//! `lex_pull`, `lex_loose` y `lex_aim`.
+//! Variables del arma: `lex_d` el diseño, desde 1; `lex_k` la mano (1 derecha, −1 izquierda);
+//! `lex_ps` y `lex_px`, `lex_py`, `lex_pz` lo que pide «Objeto en la mano», y `lex_pe` lo que
+//! baja al cambiar de objeto; `lex_t` por dónde va el golpe, y `lex_g` y `lex_j` las dos curvas
+//! de Java que salen de él; `lex_l` lo tensado con la curva de Java y `lex_o` lo que tiembla.
+//! Las que usan los modelos: `lex_swing`, `lex_pull`, `lex_loose` y `lex_aim`.
 
 use lex_core::channel::{self, DOLL, ask, value};
 use lex_cosmetics::arms::{self, DENSITY, Design, Display, Lamp, TIERS, Tool};
@@ -33,12 +35,13 @@ const CHAIN: [&str; 6] = ["lexMandoBase", "lexMandoGira", "lexMandoBaja", "lexMa
 const HOOK: V3 = [0.0, 24.0, 0.0];
 /// Dónde tiene el jugador el hueso de lo que lleva en la mano derecha.
 const FIST: V3 = [-6.0, 15.0, 1.0];
-/// Tus ojos, contados desde el cuerpo, que es de donde cuelga en primera persona.
-const EYES: V3 = [0.0, 0.0, 0.0];
+/// Tus ojos, contados desde el cuerpo, que es de donde cuelga en primera persona. Medido en
+/// el juego.
+const EYES: V3 = [0.0, 3.52, 0.0];
 /// Unidades del modelo en un bloque.
 const BLOCK: f32 = 16.0;
-/// Cuántos dibujos de luz hay, uno debajo de otro, en el archivo de cada herramienta.
-const ROWS: usize = 8;
+/// Cómo empiezan los huesos de lo que brilla.
+const LIT: &str = "lexLuz_";
 
 /// De quién es: en los retratos siempre tuya. Sin jugador detrás, preguntar por él da error.
 const MINE: &str = "(query.is_in_ui ? 1 : query.is_local_player)";
@@ -86,7 +89,8 @@ fn make(d: &Design) -> Made {
     let before = parts.metal.before.join(" ");
     let (metal, light) = (hung(parts.metal), hung(parts.light));
     let tiers = if d.tool == Tool::Bow { 1 } else { TIERS.len() };
-    let sheets = [metal.paint(DENSITY, tiers), light.paint(DENSITY, d.frames)];
+    // Los que alumbran del color del material tienen un dibujo para cada uno.
+    let sheets = [metal.paint(DENSITY, tiers), light.paint(DENSITY, if d.lamp == Lamp::Tier { d.frames } else { 1 })];
     let mut motions = light.motions();
     motions.extend(metal.motions());
     // El destello al soltar la cuerda solo sale disparado con tus ojos, y eso los
@@ -120,20 +124,60 @@ fn beside<'a>(sheets: impl Iterator<Item = &'a mut Sheet>) -> Vec<usize> {
         .collect()
 }
 
-/// Junta unos dibujos en uno: `rows` filas y en cada columna, el que diga `which`.
-fn joined(sheets: &[&Sheet], at: &[usize], rows: usize, which: impl Fn(usize, usize) -> usize) -> Picture {
+/// Junta unos dibujos en uno, cada uno en su columna y con el momento que diga `which`.
+fn joined(sheets: &[&Sheet], at: &[usize], which: impl Fn(&Sheet) -> usize) -> Picture {
     let [w, h] = sheets.first().map_or([1, 1], |s| s.size);
-    let mut all = Picture::new(w, h * rows);
-    for (i, (s, x)) in sheets.iter().zip(at).enumerate() {
-        for row in 0..rows {
-            let p = &s.frames[which(i, row)];
-            for y in 0..p.h {
-                let to = (row * h + y) * w + x;
-                all.px[to..to + p.w].copy_from_slice(&p.px[y * p.w..(y + 1) * p.w]);
-            }
+    let mut all = Picture::new(w, h);
+    for (s, x) in sheets.iter().zip(at) {
+        let p = &s.frames[which(s)];
+        for (y, line) in p.px.chunks_exact(p.w).enumerate() {
+            all.px[y * w + x..][..p.w].copy_from_slice(line);
         }
     }
     all
+}
+
+/// Las hojas de una herramienta: arriba lo de metal y debajo lo que brilla, una para cada
+/// material. Deja apuntado en cada modelo dónde ha quedado lo suyo.
+fn pages(made: &mut [Made], tiers: usize) -> Vec<Picture> {
+    let columns = [0, 1].map(|c| beside(made.iter_mut().map(|m| &mut m.sheets[c])));
+    let halves: Vec<[Picture; 2]> = (0..tiers).map(|tier| [0, 1].map(|c| joined(&made.iter().map(|m| &m.sheets[c]).collect::<Vec<_>>(), &columns[c], |s| tier.min(s.frames.len() - 1)))).collect();
+    let [top, low] = [0, 1].map(|c| made.first().map_or([1, 1], |m| m.sheets[c].size));
+    let size = [top[0].max(low[0]), top[1] + low[1]];
+    for m in made {
+        m.sheets[1].places.values_mut().for_each(|p| p[1] += top[1]);
+        m.sheets.iter_mut().for_each(|s| s.size = size);
+    }
+    halves
+        .into_iter()
+        .map(|both| {
+            let mut all = Picture::new(size[0], size[1]);
+            for (p, from) in both.iter().zip([0, top[1]]) {
+                for (y, line) in p.px.chunks_exact(p.w).enumerate() {
+                    all.px[(from + y) * size[0]..][..p.w].copy_from_slice(line);
+                }
+            }
+            all
+        })
+        .collect()
+}
+
+/// Los dos modelos de un diseño en uno: lo que brilla cuelga del hueso que lo movía.
+fn whole(m: &Made, id: &str) -> Json {
+    let mut shape = m.models[0].geometry(id, &m.sheets[0]);
+    let light = m.models[1].geometry(id, &m.sheets[1]);
+    let bones = list(&mut shape, "bones");
+    for mut b in light["bones"].as_array().cloned().unwrap_or_default() {
+        let (name, cubes) = (b["name"].clone(), b.as_object_mut().and_then(|b| b.remove("cubes")));
+        let pivot = b["pivot"].clone();
+        if !bones.iter().any(|other| other["name"] == name) {
+            bones.push(b);
+        }
+        if let Some(cubes) = cubes {
+            bones.push(json!({ "name": format!("{LIT}{}", name.as_str().unwrap_or_default()), "parent": name, "pivot": pivot, "cubes": cubes }));
+        }
+    }
+    shape
 }
 
 /// Cómo la coloca Java con tus ojos: quieta y golpeando. Con «Objeto en la mano» encoge
@@ -195,30 +239,15 @@ fn carried(tool: Tool) -> Json {
     json!({ CHAIN[5]: { "position": pick(a.0, b.0), "rotation": pick(a.1, b.1), "scale": d.size } })
 }
 
-/// A qué altura del archivo está el dibujo de luz de ahora.
-fn row(tool: Tool, tier: usize) -> String {
-    let own: Vec<&Design> = arms::of(tool).collect();
-    own.iter().enumerate().rev().fold("0".to_string(), |rest, (i, d)| {
-        let now = match d.lamp {
-            // Los que alumbran del color del material no cambian.
-            Lamp::Tier => n(tier as f32 / ROWS as f32),
-            _ if d.frames < 2 => "0".into(),
-            _ => format!("math.mod(math.floor(query.life_time * {}), {}) / {ROWS}", n(d.fps), d.frames),
-        };
-        if i + 1 == own.len() { now } else { format!("variable.lex_d == {} ? {now} : ({rest})", i + 1) }
-    })
-}
-
 /// Lo que calcula cada arma antes de moverse. Sin diseño puesto, nada. Aquí el juego aún no
 /// sabe decir si la miras con tus ojos: eso solo lo contesta al moverla y al dibujarla.
-fn accounts(tool: Tool, tier: usize, before: &[&str]) -> Vec<String> {
+fn accounts(tool: Tool, before: &[&str]) -> Vec<String> {
     let side = |right: &str, left: &str| format!("(variable.lex_k > 0 ? {right} : {left})");
     let hand = |i: &str| side(&ask(channel::VALUE, &[&value::HAND_RIGHT.to_string(), i]), &ask(channel::VALUE, &[&value::HAND_LEFT.to_string(), i]));
     let owner = |name: &str, or: &str| format!("(query.is_in_ui ? {or} : c.owning_entity->v.{name})");
     // Al ir andando se mueve con la mano, como los del juego.
     let moved = |i: &str, axis: &str, extra: &str| format!("temp.lex_h = {}; variable.lex_p{axis} = (temp.lex_h > 0 ? temp.lex_h - {} : 0){extra};", hand(i), n(1.0 + value::HAND_ZERO));
     let mut own = vec![
-        format!("variable.lex_f = {};", row(tool, tier)),
         "variable.lex_k = c.item_slot == 'off_hand' ? -1 : 1;".into(),
         format!("temp.lex_h = {}; variable.lex_ps = temp.lex_h > 0 ? temp.lex_h - 1 : 1;", hand("0")),
         moved("1", "x", &format!(" + {}", owner("lex_bx", "0"))),
@@ -250,7 +279,7 @@ fn accounts(tool: Tool, tier: usize, before: &[&str]) -> Vec<String> {
 /// Todas las variables que usan, con lo que valen antes de calcular nada.
 fn start(tool: Tool) -> Vec<String> {
     let mut out = vec![
-        "variable.lex_d = 0; variable.lex_f = 0; variable.lex_k = 1; variable.lex_t = 0; variable.lex_g = 0; variable.lex_j = 0;".to_string(),
+        "variable.lex_d = 0; variable.lex_k = 1; variable.lex_t = 0; variable.lex_g = 0; variable.lex_j = 0;".to_string(),
         "variable.lex_px = 0; variable.lex_py = 0; variable.lex_pz = 0; variable.lex_ps = 1; variable.lex_pe = 0;".into(),
         "variable.lex_swing = 0; variable.lex_pull = 0; variable.lex_loose = 99;".into(),
     ];
@@ -293,14 +322,11 @@ pub fn add(files: &mut Files, d: &mut Json) {
         let own: Vec<&Design> = arms::of(tool).collect();
         let parts = &mut made[from..from + own.len()];
         from += own.len();
-        // Todos los diseños, juntos: un archivo de metal por material y uno de luz para todos.
-        let columns = [0, 1].map(|c| beside(parts.iter_mut().map(|m| &mut m.sheets[c])));
-        let sheets = [0, 1].map(|c| parts.iter().map(|m| &m.sheets[c]).collect::<Vec<_>>());
+        // Todos los diseños, juntos: un archivo por material.
         let list = items(tool);
-        for (_, tier) in &list {
-            files.insert(format!("{}.png", metal(tool, *tier)), png(&joined(&sheets[0], &columns[0], 1, |_, _| *tier)));
+        for ((_, tier), page) in list.iter().zip(pages(parts, list.len())) {
+            files.insert(format!("{}.png", sheet(tool, *tier)), png(&page));
         }
-        files.insert(format!("{}.png", light(tool)), png(&joined(&sheets[1], &columns[1], ROWS, |i, row| row.min(own[i].frames - 1))));
 
         let (mut geometry, mut plays, mut animate) = (Map::new(), Map::new(), vec![json!({ "lleva": "!c.is_first_person" })]);
         plays.insert("vista".into(), json!("animation.lex.arma.vista"));
@@ -314,39 +340,25 @@ pub fn add(files: &mut Files, d: &mut Json) {
         }
         for (i, (d, m)) in own.iter().zip(parts.iter()).enumerate() {
             let key = d.id.replace('-', "_");
-            for (c, kind) in ["arma", "luz"].into_iter().enumerate() {
-                let id = format!("geometry.lex.{kind}.{key}");
-                let mut shape = m.models[c].geometry(&id, &m.sheets[c]);
-                shape["bones"][0]["binding"] = json!("c.is_first_person ? 'body' : q.item_slot_to_bone_name(c.item_slot)");
-                shapes.push(shape);
-                geometry.insert(format!("{kind}{i}"), json!(id));
-            }
+            let id = format!("geometry.lex.arma.{key}");
+            let mut shape = whole(m, &id);
+            shape["bones"][0]["binding"] = json!("c.is_first_person ? 'body' : q.item_slot_to_bone_name(c.item_slot)");
+            shapes.push(shape);
+            geometry.insert(format!("arma{i}"), json!(id));
             moves.insert(format!("animation.lex.arma.{key}"), json!({ "loop": true, "bones": m.motions }));
             plays.insert(format!("d{i}"), json!(format!("animation.lex.arma.{key}")));
             animate.push(json!({ format!("d{i}"): format!("variable.lex_d == {}", i + 1) }));
         }
-        let several = |kind: &str| -> Vec<String> { (0..own.len()).map(|i| format!("Geometry.{kind}{i}")).collect() };
-        // Sin diseño puesto no se dibuja nada: queda el objeto del juego.
-        let shown = json!([{ "*": "variable.lex_d > 0.5" }]);
+        let several: Vec<String> = (0..own.len()).map(|i| format!("Geometry.arma{i}")).collect();
         draws.insert(
             format!("controller.render.lex.arma.{}", tool.key()),
             json!({
-                "arrays": { "geometries": { "Array.lex_g": several("arma") } },
+                "arrays": { "geometries": { "Array.lex_g": several } },
                 "geometry": "Array.lex_g[variable.lex_d - 1]",
-                "materials": [{ "*": "variable.is_enchanted ? Material.enchanted : Material.default" }],
-                "textures": ["Texture.metal", "Texture.enchanted"],
-                "part_visibility": shown,
-            }),
-        );
-        draws.insert(
-            format!("controller.render.lex.luz.{}", tool.key()),
-            json!({
-                "arrays": { "geometries": { "Array.lex_g": several("luz") } },
-                "geometry": "Array.lex_g[variable.lex_d - 1]",
-                "materials": [{ "*": "Material.lex" }],
-                "textures": ["Texture.luz"],
-                "uv_anim": { "offset": ["0.0", "variable.lex_f"], "scale": ["1.0", n(1.0 / ROWS as f32)] },
-                "part_visibility": shown,
+                "materials": [{ "*": "variable.is_enchanted ? Material.enchanted : Material.default" }, { format!("{LIT}*"): "Material.lex" }],
+                "textures": ["Texture.default", "Texture.enchanted"],
+                // Sin diseño puesto no se dibuja nada: queda el objeto del juego.
+                "part_visibility": [{ "*": "variable.lex_d > 0.5" }],
             }),
         );
         let before: Vec<&str> = parts.iter().map(|m| m.before.as_str()).collect();
@@ -358,12 +370,12 @@ pub fn add(files: &mut Files, d: &mut Json) {
                     // En manos de cualquier jugador. El juego se guarda esta respuesta y la usa
                     // para todos: si hay un diseño puesto se mira después, en cada uno.
                     "item": { format!("minecraft:{item}"): "query.owner_identifier == 'minecraft:player'" },
-                    "materials": { "default": "entity_alphatest", "enchanted": "entity_alphatest_glint", "lex": crate::build::FILM },
-                    "textures": { "metal": metal(tool, tier), "luz": light(tool), "enchanted": "textures/misc/enchanted_item_glint" },
+                    "materials": { "default": "entity_alphatest", "enchanted": "entity_alphatest_glint", "lex": crate::build::MATERIAL },
+                    "textures": { "default": sheet(tool, tier), "enchanted": "textures/misc/enchanted_item_glint" },
                     "geometry": geometry,
                     "animations": plays,
-                    "scripts": { "initialize": start(tool), "pre_animation": accounts(tool, tier, &before), "animate": animate },
-                    "render_controllers": [format!("controller.render.lex.arma.{}", tool.key()), format!("controller.render.lex.luz.{}", tool.key())],
+                    "scripts": { "initialize": start(tool), "pre_animation": accounts(tool, &before), "animate": animate },
+                    "render_controllers": [format!("controller.render.lex.arma.{}", tool.key())],
                 } } })),
             );
         }
@@ -374,12 +386,9 @@ pub fn add(files: &mut Files, d: &mut Json) {
     files.insert("render_controllers/lex_armas.render_controllers.json".into(), text(&json!({ "format_version": "1.10.0", "render_controllers": draws })));
 }
 
-/// Dónde está cada dibujo, sin la terminación.
-fn metal(tool: Tool, tier: usize) -> String {
+/// Dónde está cada hoja, sin la terminación.
+fn sheet(tool: Tool, tier: usize) -> String {
     format!("textures/lex/armas/{}_{tier}", tool.key())
-}
-fn light(tool: Tool) -> String {
-    format!("textures/lex/armas/{}_luz", tool.key())
 }
 
 /// Los modelos de las flechas que tiras con cada arco.
@@ -393,7 +402,7 @@ fn flights(files: &mut Files, draws: &mut Map<String, Json>) {
     let mut shapes = Vec::new();
     for (c, (name, material)) in [("flecha", "Material.lex_flecha"), ("vuelo", "Material.lex_luz")].into_iter().enumerate() {
         let at = beside(made.iter_mut().map(|m| &mut m.1[c]));
-        files.insert(format!("textures/lex/armas/{name}.png"), png(&joined(&made.iter().map(|m| &m.1[c]).collect::<Vec<_>>(), &at, 1, |_, _| 0)));
+        files.insert(format!("textures/lex/armas/{name}.png"), png(&joined(&made.iter().map(|m| &m.1[c]).collect::<Vec<_>>(), &at, |_| 0)));
         shapes.extend(made.iter().enumerate().map(|(i, (models, sheets))| models[c].geometry(&format!("geometry.lex.{name}.{i}"), &sheets[c])));
         let several: Vec<String> = (0..bows.len()).map(|i| format!("Geometry.lex_{name}{i}")).collect();
         draws.insert(
@@ -527,49 +536,53 @@ mod tests {
         }
     }
 
-    /// Cada diseño pasa por todos sus dibujos de luz y no se sale del archivo.
+    /// Al juntarlos, cada uno conserva sus colores en el sitio que le dice a su modelo: lo de
+    /// metal y lo que brilla, en cada material.
     #[test]
-    fn each_design_shows_its_own_light() {
-        for tool in Tool::ALL {
-            for tier in [0, items(tool).len() - 1] {
-                let mut names = Names::default();
-                let s = Script::new(&row(tool, tier), &mut names).unwrap();
-                for (i, d) in arms::of(tool).enumerate() {
-                    let mut seen = HashSet::new();
-                    for t in 0..200 {
-                        let mut values = lex_cosmetics::molang::Values::default();
-                        values.set(names.place("variable.lex_d"), (i + 1) as f32);
-                        values.set(names.place("query.life_time"), t as f32 * 0.05);
-                        seen.insert((s.run(&mut values) * ROWS as f32).round() as usize);
+    fn together_they_keep_their_colours() {
+        for tool in [Tool::Sword, Tool::Bow] {
+            // Tres que se muevan y, si hay, uno de los que alumbran del color del material.
+            let (own, moved): (Vec<&Design>, Vec<&Design>) = arms::of(tool).partition(|d| d.lamp == Lamp::Tier);
+            let some: Vec<&Design> = moved.into_iter().take(3).chain(own.into_iter().take(1)).collect();
+            let mut made: Vec<Made> = some.iter().map(|d| make(d)).collect();
+            let old: Vec<[_; 2]> = made.iter().map(|m| m.sheets.each_ref().map(|s| s.places.clone())).collect();
+            let tiers = items(tool).len();
+            let all = pages(&mut made, tiers);
+            assert_eq!(all.len(), tiers);
+            for (m, places) in made.iter().zip(&old) {
+                for (s, places) in m.sheets.iter().zip(places) {
+                    assert_eq!(s.size, [all[0].w, all[0].h]);
+                    for (key, [x, y, w, h]) in &s.places {
+                        let before = places[key];
+                        for (dx, dy) in [(0, 0), (w - 1, h - 1)] {
+                            for (tier, page) in all.iter().enumerate() {
+                                let from = &s.frames[tier.min(s.frames.len() - 1)];
+                                assert_eq!(page.at(x + dx, y + dy), from.at(before[0] + dx, before[1] + dy));
+                            }
+                        }
                     }
-                    let own = if d.lamp == Lamp::Tier { HashSet::from([tier]) } else { (0..d.frames).collect() };
-                    assert_eq!(seen, own, "{}", d.id);
-                    assert!(d.frames <= ROWS, "{}: {} dibujos", d.id, d.frames);
                 }
             }
         }
     }
 
-    /// Al juntarlos, cada uno conserva sus colores en el sitio que le dice a su modelo.
+    /// Lo que brilla se queda en su hueso, y no se pierde ningún cubo por el camino.
     #[test]
-    fn together_they_keep_their_colours() {
-        let bows: Vec<&Design> = arms::of(Tool::Bow).take(3).collect();
-        let mut made: Vec<Made> = bows.iter().map(|d| make(d)).collect();
-        let old: Vec<_> = made.iter().map(|m| (m.sheets[1].places.clone(), m.sheets[1].size)).collect();
-        let at = beside(made.iter_mut().map(|m| &mut m.sheets[1]));
-        let all = joined(&made.iter().map(|m| &m.sheets[1]).collect::<Vec<_>>(), &at, ROWS, |i, row| row.min(bows[i].frames - 1));
-        assert_eq!((all.w, all.h), (old.iter().map(|o| o.1[0]).sum(), old.iter().map(|o| o.1[1]).max().unwrap() * ROWS));
-        for (m, (places, _)) in made.iter().zip(&old) {
-            let s = &m.sheets[1];
-            assert_eq!(s.size, [all.w, all.h / ROWS]);
-            for (key, [x, y, w, h]) in &s.places {
-                let before = places[key];
-                for (dx, dy) in [(0, 0), (w - 1, h - 1)] {
-                    for f in 0..s.frames.len() {
-                        assert_eq!(all.at(x + dx, f * s.size[1] + y + dy), s.frames[f].at(before[0] + dx, before[1] + dy));
-                    }
-                }
-            }
+    fn its_light_hangs_from_what_moves_it() {
+        let d = arms::of(Tool::Sword).next().unwrap();
+        let mut made = vec![make(d)];
+        pages(&mut made, TIERS.len());
+        let shape = whole(&made[0], "geometry.lex.arma.una");
+        let bones = shape["bones"].as_array().unwrap();
+        let count = |lit: bool| bones.iter().filter(|b| b["name"].as_str().unwrap().starts_with(LIT) == lit).filter_map(|b| b["cubes"].as_array()).map(Vec::len).sum::<usize>();
+        let painted = |c: usize| made[0].models[c].geometry("x", &made[0].sheets[c])["bones"].as_array().unwrap().iter().filter_map(|b| b["cubes"].as_array()).map(Vec::len).sum::<usize>();
+        assert_eq!([count(false), count(true)], [painted(0), painted(1)]);
+        assert!(count(true) > 0);
+        let mut known = HashSet::new();
+        for b in bones {
+            let (name, parent) = (b["name"].as_str().unwrap(), b["parent"].as_str().unwrap_or_default());
+            assert!(parent.is_empty() || known.contains(parent), "{name} cuelga de {parent}, que aún no está");
+            assert!(known.insert(name), "{name} está dos veces");
         }
     }
 

@@ -339,10 +339,13 @@ fn king_cobra() -> Model {
 
 // --- la lista ---
 
-const COBRAS: &[(Act, f32)] = &[(Act::Strike, 2.0), (Act::Roar, 1.3), (Act::Sniff, 1.0), (Act::Flutter, 1.5), (Act::Shake, 1.0), (Act::Stretch, 0.6), (Act::Stroll, 1.4), (Act::Chase, 0.7), (Act::Sit, 1.2), (Act::Sleep, 0.9)];
-const CREEP: Temper = temper(Nature::Walker, COBRAS, 1.12, 0.0, 0.65);
+const VIPER: &[(Act, f32)] = &[(Act::Strike, 2.0), (Act::Shake, 1.4), (Act::Sniff, 1.1), (Act::Stretch, 0.7), (Act::Stroll, 1.5), (Act::Sleep, 0.9)];
+const ROYAL: &[(Act, f32)] = &[(Act::Flutter, 2.0), (Act::Sit, 1.4), (Act::Roar, 1.4), (Act::Peck, 0.8), (Act::Stroll, 1.2), (Act::Sleep, 0.6)];
+const fn creeps(acts: &'static [(Act, f32)]) -> Temper {
+    temper(Nature::Walker, acts, 1.12, 0.0, 0.65)
+}
 
 pub static ALL: [Pet; 2] = [
-    moving(pet("pet-neonsnake", "Serpiente Neón", shines(CREEP, Star::Hiss, 12.0), Rig::Cobra(NEON), neon_snake), 8, 9.0),
-    pet("pet-cobra", "Cobra Real", shines(CREEP, Star::Dance, 22.0), Rig::Cobra(PHARAOH), king_cobra),
+    moving(pet("pet-neonsnake", "Serpiente Neón", shines(creeps(VIPER), Star::Hiss, 12.0), Rig::Cobra(NEON), neon_snake), 8, 9.0),
+    pet("pet-cobra", "Cobra Real", shines(creeps(ROYAL), Star::Dance, 22.0), Rig::Cobra(PHARAOH), king_cobra),
 ];
