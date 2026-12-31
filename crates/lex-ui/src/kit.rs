@@ -183,6 +183,7 @@ pub fn module_icon(id: &str) -> char {
         "Física de capa" => '\u{E622}',
         "Física de objetos" => '\u{E390}',
         "Objeto en la mano" => '\u{E57C}',
+        "Armas 3D" => '\u{E9FC}',
         "Nombre en F5" => '\u{E478}',
         "Brillo de encantamiento" => '\u{E6B6}',
         "Borde de bloque" => '\u{EC7C}',

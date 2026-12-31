@@ -89,8 +89,7 @@ fn back(tag: &str, own: f32, now: f32) -> f32 {
     if !options::alike(tag, own, now) {
         return own;
     }
-    // El contorno clásico es el que ya viene puesto: apagarlo es ver el otro.
-    if tag == "gfx_classic_box_selection" { 0.0 } else { options::factory(tag).unwrap_or(own) }
+    options::factory(tag).unwrap_or(own)
 }
 
 /// Lo que hace un módulo ya está puesto en el juego, y no porque venga así.

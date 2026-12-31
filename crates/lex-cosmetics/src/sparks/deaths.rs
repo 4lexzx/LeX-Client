@@ -4,7 +4,7 @@ use super::art::*;
 use super::*;
 
 const fn death(id: &'static str, name: &'static str, lasts: f32, peak: f32, room: [f32; 2], parts: fn() -> Vec<Emit>) -> Spark {
-    Spark { id, name, lasts, peak, room, near: false, parts }
+    Spark { id, name, lasts, peak, room, near: false, parts, light: None }
 }
 pub static ALL: &[Spark] = &[
     death("death-reaper", "La Muerte", 3.4, 1.3, [4.4, 3.8], reaper),

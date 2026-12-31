@@ -8,13 +8,16 @@ use serde_json::{Map, Value, json};
 
 use crate::draw::Mix;
 use crate::formula::*;
+use crate::model::Model;
 use art::{ATLAS, Art};
 
 pub mod art;
 mod deaths;
+mod glow;
 mod hits;
 mod kills;
 pub mod show;
+mod steps;
 mod trails;
 
 pub use deaths::ALL as DEATHS;
@@ -34,6 +37,8 @@ pub struct Spark {
     /// Se ve en la cara: su tamaño lo dice quien lo lanza ([`NEAR`]).
     pub near: bool,
     parts: fn() -> Vec<Emit>,
+    /// La luz que además lleva, si lleva: cintas que van con el jugador, no partículas.
+    pub light: Option<fn() -> Model>,
 }
 
 /// Cuándo salen.
@@ -755,12 +760,15 @@ mod tests {
     /// Cada uno se ve cuando dice, acaba cuando dice y no gasta de más.
     #[test]
     fn they_start_and_end_on_time() {
+        let mut wrong = Vec::new();
         for (list, most, long) in [(HITS, 60, 1.0), (KILLS, 260, 4.0), (DEATHS, 320, 4.0)] {
             for spark in list {
                 // Cuándo ha desaparecido ya todo, si dura lo que más.
                 let ends = spark.parts().iter().map(|p| p.wait + p.longest() + if let Rate::During(seconds, _) = p.rate { seconds } else { 0.0 }).fold(0.0, f32::max);
-                assert!((ends - 0.01..ends + 0.12).contains(&spark.lasts), "{} acaba a los {ends:.2} segundos", spark.id);
-                assert!(spark.lasts <= long && spark.peak < spark.lasts, "{}", spark.id);
+                if !(ends - 0.01..ends + 0.12).contains(&spark.lasts) || spark.lasts > long || spark.peak >= spark.lasts {
+                    wrong.push(format!("{} acaba a los {ends:.2} segundos y dice {}", spark.id, spark.lasts));
+                    continue;
+                }
                 let mut show = Show::new(spark);
                 let (mut seen, mut at_peak) = (0, 0);
                 while show.clock < spark.lasts + 0.3 {
@@ -771,15 +779,19 @@ mod tests {
                     }
                     assert!(show.clock < spark.lasts + 0.2 || show.alive() == 0, "{}: quedan {} al acabar", spark.id, show.alive());
                 }
-                assert!(at_peak > 1 && seen <= most, "{}: {at_peak} en su mejor momento, {seen} como mucho", spark.id);
+                if at_peak < 2 || seen > most {
+                    wrong.push(format!("{}: {at_peak} en su mejor momento, {seen} como mucho", spark.id));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Quieto y agachado, con tus ojos estás en medio de tu estela: no te sube a la
     /// cara, y agachado la tienes más baja.
     #[test]
     fn a_trail_stays_below_your_eyes() {
+        let mut wrong = Vec::new();
         for spark in TRAILS {
             for (sneak, eyes) in [(false, EYES), (true, 1.31)] {
                 let mut show = Show::new(spark);
@@ -793,15 +805,19 @@ mod tests {
                     }
                 }
                 let highest = highest / crate::pets::rig::PIXELS;
-                assert!(highest > 0.1 && highest < eyes - 0.12, "{} {}: sube a {highest:.2}", spark.id, if sneak { "agachado" } else { "quieto" });
+                if highest < 0.1 || highest > eyes - 0.12 {
+                    wrong.push(format!("{} {}: sube a {highest:.2}", spark.id, if sneak { "agachado" } else { "quieto" }));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Una estela deja más al correr que de pie, sale con todo lo que haces, y
     /// en F5 no tapa ni el centro ni la pantalla.
     #[test]
     fn trails_leave_the_screen_free() {
+        let mut wrong = Vec::new();
         for (i, spark) in TRAILS.iter().enumerate() {
             for when in When::WALKS {
                 assert!(spark.parts().iter().any(|p| p.when == when), "{}: nada con {when:?}", spark.id);
@@ -826,9 +842,14 @@ mod tests {
                     center = center.max(share(70..90, 36..54));
                 }
                 alive.push(s.shown().filter(|s| s.1 > 0.1).count());
-                assert!(worst < most && center < middle, "{} {act:?}: tapa el {:.1} %, y el {:.1} % del centro", catalog::of(Slot::Trail)[i].id, worst * 100.0, center * 100.0);
+                if worst > most || center > middle {
+                    wrong.push(format!("{} {act:?}: tapa el {:.1} %, y el {:.1} % del centro", catalog::of(Slot::Trail)[i].id, worst * 100.0, center * 100.0));
+                }
             }
-            assert!(alive[1] > alive[0] && alive[1] < 170, "{}: {alive:?}", spark.id);
+            if alive[1] <= alive[0] || alive[1] >= 170 {
+                wrong.push(format!("{}: {alive:?}", spark.id));
+            }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

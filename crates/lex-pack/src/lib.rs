@@ -2,6 +2,7 @@
 //! de LeX.
 
 pub mod archive;
+pub mod arms;
 pub mod bodies;
 pub mod build;
 pub mod chat;

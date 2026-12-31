@@ -174,14 +174,16 @@ pub fn add(files: &mut Files, d: &mut Json, wearing: &Wearing) {
     files.insert("animation_controllers/lex_fx.animation_controllers.json".into(), text(&json!({ "format_version": "1.10.0", "animation_controllers": all })));
 
     let mut start = "variable.lex_fx = 0; variable.lex_fw = 0; variable.lex_fa = 0; variable.lex_fl = 0;".to_string();
-    let mut frame = Vec::new();
-    for slot in [Slot::Trail, Slot::Hit, Slot::Kill, Slot::Death] {
-        let n = slot.index();
+    for n in [Slot::Trail, Slot::Hit, Slot::Kill, Slot::Death].map(Slot::index) {
         start += &format!(" variable.lex_i{n} = 0; variable.lex_fn{n} = -1; variable.lex_fp{n} = 0; variable.lex_ft{n} = 99; variable.lex_fc{n} = 0;");
-        // Qué hay puesto: lo dice el cliente; sin él, lo que se eligió al jugar.
-        let own = wearing.get(slot.key()).and_then(|w| w.as_deref()).and_then(|w| catalog::find(slot, w)).map_or(0, |i| i + 1);
-        frame.push(format!("temp.lex_a = {}; variable.lex_i{n} = temp.lex_a > 0 ? temp.lex_a - 1 : {own};", ask(channel::EQUIPPED, &[&n.to_string(), "0"])));
     }
+    // Qué hay puesto: lo dice el cliente; sin él, lo que se eligió al jugar.
+    let worn = |slot: Slot| {
+        let n = slot.index();
+        let own = wearing.get(slot.key()).and_then(|w| w.as_deref()).and_then(|w| catalog::find(slot, w)).map_or(0, |i| i + 1);
+        format!("temp.lex_a = {}; variable.lex_i{n} = temp.lex_a > 0 ? temp.lex_a - 1 : {own};", ask(channel::EQUIPPED, &[&n.to_string(), "0"]))
+    };
+    let mut frame: Vec<String> = [Slot::Trail, Slot::Kill, Slot::Death].map(worn).into();
     let code = |w: When| doing(w) * 100;
     // Lo que cuenta el cliente: la primera vez solo se apunta por dónde va.
     let counted = |n: usize, channel: u32, which: &str| format!("temp.lex_a = {}; temp.lex_c = variable.lex_fn{n} >= 0 && temp.lex_a > 0 && temp.lex_a != variable.lex_fn{n}; variable.lex_fn{n} = temp.lex_a;", ask(channel, &[which]));
@@ -199,6 +201,8 @@ pub fn add(files: &mut Files, d: &mut Json, wearing: &Wearing) {
             code(When::Still)
         ),
         counted(hit, channel::HIT, "0"),
+        // Cuál es depende del arma con la que ha sido: se pregunta después del golpe.
+        worn(Slot::Hit),
         pulse(Slot::Hit, "temp.lex_c", &format!("variable.lex_i{hit}")),
         counted(kill, channel::KILL, "0"),
         pulse(Slot::Kill, "temp.lex_c", &format!("variable.lex_i{kill}")),

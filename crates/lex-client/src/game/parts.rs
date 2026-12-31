@@ -116,6 +116,7 @@ static PLACE: Kind = Kind::new("StateVectorComponent", 36);
 static MODE: Kind = Kind::new("ActorGameTypeComponent", 4);
 static TURN: Kind = Kind::new("ActorRotationComponent", 16);
 static BODY: Kind = Kind::new("ActorOwnerComponent", 8);
+static UNIQUE: Kind = Kind::new("ActorUniqueIDComponent", 8);
 
 /// En supervivencia, que es como se juegan las partidas.
 pub const PLAYING: i32 = 0;
@@ -154,10 +155,20 @@ pub fn players(me: Who) -> Option<Vec<(usize, Who)>> {
     Some(MODE.all(me.owner)?.into_iter().filter_map(|who| Some((body(who)?, who))).collect())
 }
 
+/// Es un jugador, y no una criatura que lleva lo mismo.
+pub fn is_player(actor: usize) -> bool {
+    Who::of(actor).is_some_and(|who| MODE.of(who).is_some())
+}
+
 /// Hacia dónde mira: cuánto hacia abajo y hacia qué lado, en grados, ahora y en el
 /// paso anterior del juego.
 pub fn turn(who: Who) -> Option<[f32; 4]> {
     TURN.of(who).and_then(read::<[f32; 4]>).filter(|t| t.iter().all(|v| v.abs() < 1e5))
+}
+
+/// El número con el que el servidor lo llama.
+pub fn unique(who: Who) -> Option<i64> {
+    UNIQUE.of(who).and_then(read::<i64>)
 }
 
 #[cfg(test)]

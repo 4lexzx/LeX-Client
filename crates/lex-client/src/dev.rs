@@ -72,6 +72,16 @@ pub static MENU: Mutex<Option<bool>> = Mutex::new(None);
 pub static EDITOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Módulos que encender o cambiar: `id|si`, `id|Ajuste=valor`.
 static WISHES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub fn callers() -> String {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlCaptureStackBackTrace(skip: u32, count: u32, out: *mut usize, hash: *mut u32) -> u16;
+    }
+    let mut at = [0usize; 40];
+    let n = unsafe { RtlCaptureStackBackTrace(1, 40, at.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let base = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.map_or(0, |h| h.0 as usize);
+    at[..n].iter().map(|a| if (base..base + 0x1400_0000).contains(a) { format!("{:X}", a - base) } else { "·".into() }).collect::<Vec<_>>().join(" ")
+}
 pub fn wishes() -> Vec<String> {
     std::mem::take(&mut *WISHES.lock().unwrap_or_else(|e| e.into_inner()))
 }
@@ -413,6 +423,7 @@ fn run(line: &str, dir: &Path) -> String {
             let (now, sees) = (crate::now(), crate::game::world::with(|w| w.sees_all));
             return format!("ve a todos: {sees}\n") + &all.iter().map(|(a, pos, n, seen)| format!("{a:x} {pos:.1?} {n:?} ahora {:?} hace {:.2}\n", crate::game::players::called(*a), now - seen)).collect::<String>();
         }
+        "flechas" => return crate::game::world::with(|w| format!("{:?}\nen la mano {:?} con golpe {:?}; yo soy {:?}", w.arrows, crate::game::hands::tool(), w.combat.strike.look, w.me.as_ref().and_then(|m| crate::game::parts::unique(crate::game::parts::Who::of(m.actor)?)))),
         "presentes" => {
             let me = crate::game::world::with(|w| w.me.as_ref().map_or(0, |m| m.actor));
             let all = crate::game::world::present(me);

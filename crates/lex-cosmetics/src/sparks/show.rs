@@ -258,7 +258,7 @@ impl Show {
                 Play::Fixed(_) => (p.frame.as_ref().map_or(0.0, |f| f.value(v)).max(0.0) as usize).min(n - 1),
             };
             let [x, y] = art.at(frame).map(|v| v as f32);
-            out.push(Sprite { corners: [corner(-w, h), corner(w, h), corner(w, -h), corner(-w, -h)], uv: [x, y, x + art.w as f32, y + art.h as f32], tint, mix: p.emit.mix });
+            out.push(Sprite { corners: [corner(-w, h), corner(w, h), corner(w, -h), corner(-w, -h)], art: 0, uv: [x, y, x + art.w as f32, y + art.h as f32], tint, mix: p.emit.mix });
         }
         self.bits = bits;
     }

@@ -281,6 +281,19 @@ fn visual_modules(add: &mut dyn FnMut(Builder)) {
         choice("Mano", 0, &["Las dos", "Solo la derecha", "Solo la izquierda"]),
         toggle("También en tercera persona", false).help("El tamaño, cuando te ves desde fuera"),
     ]).words("item customizer espada escudo held size viewmodel"));
+    add(module("Armas 3D", Visual, "Tu espada, pico, hacha, pala, azada y arco con el diseño que elijas en Cosméticos. Solo cambia cómo se ven").on().with(vec![
+        choice("Herramientas", 0, &["Todas", "PvP 1.8", "A mi gusto"]).help("Cuáles cambian. En PvP 1.8, solo espada, pico y arco"),
+        toggle("Espada", true).needs("Herramientas=A mi gusto"),
+        toggle("Pico", true).needs("Herramientas=A mi gusto"),
+        toggle("Hacha", true).needs("Herramientas=A mi gusto"),
+        toggle("Pala", true).needs("Herramientas=A mi gusto"),
+        toggle("Azada", true).needs("Herramientas=A mi gusto"),
+        toggle("Arco", true).needs("Herramientas=A mi gusto"),
+        toggle("Efecto propio al golpear", true).help("Cada diseño lleva el suyo. Sin él, el que tengas elegido en Golpes"),
+        toggle("Estela al golpear", true).help("El rastro que deja el arma al moverla"),
+        toggle("Flecha propia", true).help("Las flechas que tiras llevan el diseño de tu arco"),
+        toggle("También las de los demás", false).help("Todos llevan tu mismo diseño. Solo lo ves tú"),
+    ]).words("arma espada pico hacha pala azada arco flecha guadaña hoz skin 3d texture pack"));
     add(module("Nombre en F5", Visual, "Tu nombre sobre tu cabeza en tercera persona").on().with(vec![
         slider("Tamaño", 1.0, 0.5, 2.5, 0.1, "×"),
         toggle("Logo LeX", true),
@@ -295,7 +308,14 @@ fn visual_modules(add: &mut dyn FnMut(Builder)) {
         color("Color", rgba(64, 156, 255, 255)).needs("Color propio"),
         slider("Velocidad", 0.5, 0.0, 1.0, 0.05, ""),
     ]).game(&[From("glint_speed", "Velocidad", 1.0)]).words("glint"));
-    add(module("Borde de bloque", Visual, "Contorno clásico en el bloque que miras").game(&[Fixed("gfx_classic_box_selection", 1.0)]).words("outline"));
+    add(module("Borde de bloque", Visual, "El borde del bloque al que apuntas, del color y del grosor que quieras").with(vec![
+        choice("Modo de color", 1, COLOR_MODES).label("Color").help("Un color fijo, o que cambie solo"),
+        color("Color", ACCENT).label("Color principal").needs("Modo de color=Fijo|Degradado"),
+        color("Segundo color", rgba(158, 115, 255, 255)).needs("Modo de color=Degradado"),
+        slider("Velocidad", 1.0, 0.1, 4.0, 0.1, "×").needs("Modo de color"),
+        slider("Grosor", 4.0, 1.0, 10.0, 0.5, "px"),
+        choice("Estilo", 1, &["Línea", "Neón"]).help("El neón lleva el centro casi blanco"),
+    ]).game(&[Fixed("gfx_classic_box_selection", 1.0)]).words("outline contorno selección rgb neón arcoíris"));
     add(module("Sin sacudida", Visual, "La cámara no tiembla cuando te golpean").game(&[Fixed("gfx_damagebobbing", 0.0), Fixed("camera_shake", 0.0)]).words("hurtcam"));
     add(module("Sin balanceo", Visual, "La cámara no se mueve al andar").game(&[Fixed("gfx_viewbobbing", 0.0)]).words("bobbing"));
     add(module("Sin mano", Visual, "Oculta tu mano").game(&[Fixed("gfx_hidehand", 1.0)]));

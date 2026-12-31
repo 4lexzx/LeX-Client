@@ -154,7 +154,7 @@ pub fn bats() -> Model {
                 ring(&a, far, tall + &flutter * 1.5),
                 p!(k * (4.6 + j * 2.5) + &flutter * 0.6, 24.5 - j * 1.9 + sin(life() * 260.0 + f * 70.0) * 1.3, 5.0 + j * 3.4),
                 p!(k * (3.4 + j * 1.75), 31.0 + (i / 2 % 2) as f32 * 3.6 + &flutter * 0.8 + burst() * 3.0, (i / 2 % 3) as f32 * 2.2 - 0.6),
-                p!(hang.to_radians().cos() * (9.6 + (i % 2) as f32 * 1.8), 25.5 + (i % 2) as f32 * 1.6, hang.to_radians().sin() * (9.6 + (i % 2) as f32 * 1.8)),
+                p!(hang.to_radians().cos() * (9.6 + (i % 2) as f32 * 1.8), 25.5 + (i % 2) as f32 * 1.6 + sin(life() * 110.0 + f * 50.0) * 0.5, hang.to_radians().sin() * (9.6 + (i % 2) as f32 * 1.8)),
                 p!(k * (5.6 + (i / 2 % 2) as f32 * 1.0), 29.0 - j * 3.9, 1.0 + &flutter * 0.5),
             ],
         );
@@ -191,18 +191,23 @@ pub fn bats() -> Model {
 
 /// Una fila de trozos que se siguen: el primero lleva la postura; los demás giran
 /// sobre el de delante lo que digan `side` y `up`.
-struct Trail<'a> {
-    name: String,
-    n: usize,
+pub(super) struct Trail<'a> {
+    pub name: String,
+    pub n: usize,
     /// Cuánto mide cada trozo.
-    long: f32,
-    side: &'a dyn Fn(usize) -> M,
-    up: &'a dyn Fn(usize) -> M,
+    pub long: f32,
+    pub side: &'a dyn Fn(usize) -> M,
+    pub up: &'a dyn Fn(usize) -> M,
 }
 impl Trail<'_> {
-    fn on(&self, m: &mut Model, at: P, turn: P, size: M, mut draw: impl FnMut(usize, &mut Bone)) {
+    fn on(&self, m: &mut Model, at: P, turn: P, size: M, draw: impl FnMut(usize, &mut Bone)) {
+        let [x, y, z] = at;
+        self.free(m, [x * SNUG, y, z * SNUG], turn, size * SNUG, draw);
+    }
+    /// Tal cual se dice, sin ceñirse.
+    pub fn free(&self, m: &mut Model, at: P, turn: P, size: M, mut draw: impl FnMut(usize, &mut Bone)) {
         let head = format!("{}0", self.name);
-        draw(0, piece(m, &head, at, turn, size));
+        draw(0, placed(m, &head, at, turn, size));
         for j in 1..self.n {
             let b = m.bone(&format!("{}{j}", self.name), &format!("{}{}", self.name, j - 1), [0.0, 0.0, self.long * j as f32]);
             b.rotates((self.up)(j), (self.side)(j), "");
@@ -375,7 +380,7 @@ pub fn blades() -> Model {
             g,
             [
                 ring(&a, 12.6 + own(2) * 9.0 - &up * 3.4, 23.0 + &bob * 1.3 - &up * 4.0 + (i % 2) as f32 * &up * 7.0),
-                p!(k * (7.2 + j * 1.9), 25.0 - j * 4.2 + &bob * 0.6, 7.0 + j * 2.8 - &jab * 9.0),
+                p!(k * (7.2 + j * 1.9), 25.0 - j * 4.2 + &bob * 0.85, 7.0 + j * 2.8 - &jab * 9.0),
                 p!(k * (4.6 + j * 0.9), 23.0 - j * 2.6 + burst() * 2.0, 5.0 + j * 0.8),
                 ring(&a, 9.8, 12.8),
                 p!(k * (5.4 + (i / 2 % 2) as f32 * 1.3), 20.0 + j * 1.6 + &bob * 1.6, 2.5 - (i / 2 % 2) as f32 * 4.0),

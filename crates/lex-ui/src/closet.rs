@@ -6,6 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, ColorImage, CornerRadius, CursorIcon, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
+use lex_cosmetics::arms::{SETS, Tool};
 use lex_cosmetics::catalog::{self, Slot};
 use lex_cosmetics::draw::View;
 use lex_cosmetics::model::Picture;
@@ -21,6 +22,54 @@ pub struct Dress {
     pub worn: [Option<usize>; SLOTS],
     pub skin: Option<Arc<Skin>>,
 }
+impl Dress {
+    /// Lo que se enseña de un sitio de [`Slot::TABS`]: de las armas, la primera que tenga
+    /// aspecto propio.
+    pub fn shown(&self, tab: Slot) -> Slot {
+        if tab.tool().is_none() {
+            return tab;
+        }
+        Tool::ALL.map(Slot::Arm).into_iter().find(|s| self.worn[s.index()].is_some()).unwrap_or(tab)
+    }
+    /// El juego de armas que lleva entero.
+    fn set(&self) -> Option<usize> {
+        let first = self.worn[Slot::Arm(Tool::Sword).index()]?;
+        Page::Sets.on(self, first).then_some(first)
+    }
+}
+
+/// De qué son unas tarjetas: de una ranura, o de juegos de armas enteros.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Page {
+    One(Slot),
+    Sets,
+}
+impl Page {
+    const COUNT: usize = SLOTS + 1;
+    fn index(self) -> usize {
+        if let Page::One(s) = self { s.index() } else { SLOTS }
+    }
+    fn len(self) -> usize {
+        if let Page::One(s) = self { catalog::of(s).len() } else { SETS.len() }
+    }
+    fn title(self) -> &'static str {
+        if let Page::One(s) = self { s.name() } else { "Armas" }
+    }
+    fn name(self, i: usize) -> &'static str {
+        if let Page::One(s) = self { catalog::of(s)[i].name } else { SETS[i][0].name }
+    }
+    fn portrait(self, i: usize, live: bool, size: [usize; 2]) -> Option<Portrait> {
+        if let Page::One(s) = self { Portrait::new(s, i, live, size) } else { Portrait::set(i, live, size) }
+    }
+    fn on(self, dress: &Dress, i: usize) -> bool {
+        let one = |s: Slot| dress.worn[s.index()] == Some(i);
+        if let Page::One(s) = self { one(s) } else { Tool::ALL.into_iter().all(|t| one(Slot::Arm(t))) }
+    }
+    /// Lo que cambia al ponerse ese, o al quitárselo.
+    fn change(self, to: Option<usize>) -> Vec<(Slot, Option<usize>)> {
+        if let Page::One(s) = self { vec![(s, to)] } else { Tool::ALL.map(|t| (Slot::Arm(t), to)).to_vec() }
+    }
+}
 
 /// Icono de cada tipo de cosmético.
 pub fn slot_icon(slot: Slot) -> char {
@@ -35,6 +84,9 @@ pub fn slot_icon(slot: Slot) -> char {
         Slot::Death => '\u{E62A}',
         Slot::Head => '\u{EA28}',
         Slot::Body => '\u{E922}',
+        Slot::Torso => '\u{E670}',
+        Slot::Hands => '\u{E57E}',
+        Slot::Arm(_) => '\u{E5BA}',
     }
 }
 fn act_icon(act: Act) -> char {
@@ -247,14 +299,14 @@ impl Doll {
     }
 }
 
-type Spot = (Slot, usize);
+type Spot = (Page, usize);
 /// El de la tarjeta que hay bajo el ratón, moviéndose.
 fn peek(shared: &Shared<(Spot, [usize; 2]), (Spot, ColorImage)>) {
     let mut now: Option<(Spot, Portrait)> = None;
     let mut pace = Pace::new();
     while let Some((spot, size)) = shared.next() {
         if now.as_ref().is_none_or(|n| n.0 != spot) {
-            now = Portrait::new(spot.0, spot.1, true, size).map(|p| (spot, p));
+            now = spot.0.portrait(spot.1, true, size).map(|p| (spot, p));
             pace = Pace::new();
         }
         let dt = pace.step();
@@ -277,8 +329,8 @@ struct Shelf {
 }
 
 impl Shelf {
-    fn new(ui: &Ui, slot: Slot, cell: [usize; 2]) -> Shelf {
-        let n = catalog::of(slot).len();
+    fn new(ui: &Ui, page: Page, cell: [usize; 2]) -> Shelf {
+        let n = page.len();
         let columns = (2048 / cell[0]).max(1);
         let rows = n.div_ceil(columns).max(1);
         let (send, more) = channel();
@@ -288,7 +340,7 @@ impl Shelf {
             let send = send.clone();
             _ = std::thread::Builder::new().name("lex-tarjetas".into()).spawn(move || {
                 for i in (k..n).step_by(LANES) {
-                    let Some(mut p) = Portrait::new(slot, i, false, cell) else { continue };
+                    let Some(mut p) = page.portrait(i, false, cell) else { continue };
                     // Si ya no se quieren, se deja.
                     if send.send((i, image(&p.draw()))).is_err() {
                         return;
@@ -326,6 +378,10 @@ fn best_view(slot: Slot) -> f32 {
         Slot::Aura | Slot::Hit | Slot::Kill | Slot::Death => 24.0,
         Slot::Head => 330.0,
         Slot::Body => 208.0,
+        Slot::Torso => 332.0,
+        Slot::Hands => 28.0,
+        // De medio lado: se ve lo que lleva y dónde pega.
+        Slot::Arm(_) => 56.0,
     }
 }
 
@@ -334,11 +390,13 @@ pub struct Closet {
     pub act: Act,
     /// Qué alas se ven: todas, las grandes o las pequeñas.
     pub size: usize,
+    /// Qué armas se ven: los juegos enteros, o las de una herramienta.
+    pub tool: Option<Tool>,
     turn: Turn,
     doll: Doll,
     peek: Option<Bench<(Spot, [usize; 2]), (Spot, ColorImage)>>,
     peeked: Option<(Spot, TextureHandle)>,
-    shelves: [Option<Shelf>; SLOTS],
+    shelves: [Option<Shelf>; Page::COUNT],
 }
 
 impl Default for Closet {
@@ -347,6 +405,7 @@ impl Default for Closet {
             slot: Slot::Cape,
             act: Act::Still,
             size: 0,
+            tool: None,
             turn: Turn::new(best_view(Slot::Cape)),
             doll: Doll::default(),
             peek: None,
@@ -369,12 +428,29 @@ const GAP: f32 = 12.0;
 const FOOT: f32 = 30.0;
 
 impl Closet {
-    /// Cuántos hay de este tipo, para la cabecera.
-    pub fn count(&self) -> usize {
-        catalog::of(self.slot).len()
+    /// Qué tarjetas se ven sin buscar nada.
+    fn page(&self) -> Page {
+        match self.slot {
+            Slot::Arm(_) => self.tool.map_or(Page::Sets, |t| Page::One(Slot::Arm(t))),
+            s => Page::One(s),
+        }
+    }
+    /// Cuántos hay de este tipo, para la cabecera: «32 capas», «35 para la cabeza».
+    pub fn count(&self) -> String {
+        let n = self.page().len();
+        match self.slot {
+            Slot::Head => format!("{n} para la cabeza"),
+            Slot::Body => format!("{n} para la espalda"),
+            Slot::Torso => format!("{n} para el torso"),
+            Slot::Hands => format!("{n} para las manos"),
+            Slot::Arm(_) if self.tool.is_none() => format!("{n} juegos, en 3D"),
+            Slot::Arm(_) => format!("{n} diseños, en 3D"),
+            s => format!("{n} {}", s.name().to_lowercase()),
+        }
     }
 
     pub fn turn_to(&mut self, slot: Slot) {
+        let slot = slot.tab();
         if self.slot != slot {
             // Una estela se ve al moverse.
             if slot == Slot::Trail {
@@ -388,7 +464,7 @@ impl Closet {
     }
 
     /// Dibuja la página. Devuelve lo que hay que ponerse o quitarse.
-    pub fn show(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, search: &str, r: Rect) -> Option<(Slot, Option<usize>)> {
+    pub fn show(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, search: &str, r: Rect) -> Vec<(Slot, Option<usize>)> {
         let wide = (r.width() * 0.42).clamp(280.0, 440.0).round();
         let side = Rect::from_min_max(pos2(r.right() - 20.0 - wide, r.top()), r.max - vec2(20.0, 20.0));
         let left = Rect::from_min_max(pos2(r.left() + 20.0, r.top()), pos2(side.left() - 16.0, r.bottom()));
@@ -397,21 +473,27 @@ impl Closet {
         let picked = self.cards(ui, kit, dress, search, grid);
         let taken = self.figure(ui, kit, dress, side);
         kit.flow(ui.ctx());
-        picked.or(taken)
+        picked.or(taken).map_or(Vec::new(), |(page, to)| page.change(to))
     }
 
-    /// Los tipos, en filas parejas que llenan el ancho. Un punto verde marca los
-    /// que llevas puestos.
+    /// Los tipos, en filas que llenan el ancho; si no caben en dos, en tres: lo que te
+    /// pones, lo que llevas contigo y los efectos. Un punto verde marca lo que llevas.
     fn tabs(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, r: Rect) -> f32 {
-        const IN_ROW: usize = 5;
         const H: f32 = 32.0;
         const GAP: f32 = 6.0;
-        let mut top = r.top();
-        for row in Slot::ALL.chunks(IN_ROW) {
-            let words: Vec<_> = row.iter().map(|s| ui.painter().layout_no_wrap(s.name().into(), if self.slot == *s { strong(12.5) } else { plain(12.5) }, WHITE)).collect();
+        /// Lo que puede encoger cada uno.
+        const SQUEEZE: f32 = 12.0;
+        let words = Slot::TABS.map(|s| ui.painter().layout_no_wrap(s.title().into(), if self.slot == s { strong(12.5) } else { plain(12.5) }, WHITE));
+        let need = |from: usize, n: usize| words[from..from + n].iter().map(|g| g.size().x + 40.0).sum::<f32>() + GAP * (n - 1) as f32;
+        let wide = need(0, 7) - SQUEEZE * 7.0 <= r.width();
+        let rows: &[usize] = if wide { &[7, 6] } else { &[5, 4, 4] };
+        let (mut top, mut from) = (r.top(), 0);
+        for &n in rows {
+            let row = &Slot::TABS[from..from + n];
             // Lo que sobra o falta se reparte entre todos.
-            let need: f32 = words.iter().map(|g| g.size().x + 40.0).sum::<f32>() + GAP * (row.len() - 1) as f32;
-            let more = ((r.width() - need) / row.len() as f32).clamp(-12.0, 60.0);
+            let more = ((r.width() - need(from, n)) / n as f32).clamp(-SQUEEZE, 60.0);
+            let words = words[from..from + n].iter().cloned();
+            from += n;
             let mut x = r.left();
             for (slot, g) in row.iter().zip(words) {
                 let on = self.slot == *slot;
@@ -427,7 +509,7 @@ impl Closet {
                 let from = b.center().x - (g.size().x + 20.0) / 2.0;
                 icon(p, pos2(from + 7.0, b.center().y), 14.0, slot_icon(*slot), ink);
                 p.galley_with_override_text_color(pos2(from + 20.0, b.center().y - g.size().y / 2.0).round(), g, ink);
-                if dress.worn[slot.index()].is_some() {
+                if dress.worn[dress.shown(*slot).index()].is_some() {
                     p.circle_filled(pos2(b.right() - 6.5, b.top() + 6.5), 2.75, GREEN);
                 }
                 if response.clicked() {
@@ -440,24 +522,46 @@ impl Closet {
         top - GAP
     }
 
-    fn cards(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, search: &str, r: Rect) -> Option<(Slot, Option<usize>)> {
+    fn cards(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, search: &str, r: Rect) -> Option<(Page, Option<usize>)> {
         let wanted = normal(search.trim());
-        // Las alas, también por tamaño.
-        let (sized, mut r) = (self.slot == Slot::Wings && wanted.is_empty(), r);
-        if sized {
-            let bar = Rect::from_min_size(r.min, vec2((r.width() - 14.0).min(330.0), 32.0));
-            self.sizes(ui, kit, bar);
-            r.min.y += 32.0 + GAP;
+        let mut r = r;
+        let mut shown = 0;
+        if wanted.is_empty() {
+            // Las alas, también por tamaño; las armas, por juegos o de una en una.
+            let chips: Option<(f32, Vec<&str>, usize)> = match self.slot {
+                Slot::Wings => Some((330.0, vec!["Todas", "Grandes", "Pequeñas"], self.size)),
+                Slot::Arm(_) => Some((560.0, std::iter::once("Juegos").chain(Tool::ALL.map(Tool::name)).collect(), self.tool.map_or(0, |t| t as usize + 1))),
+                _ => None,
+            };
+            if let Some((most, names, on)) = chips {
+                let bar = Rect::from_min_size(r.min, vec2((r.width() - 14.0).min(most), 32.0));
+                let on = sizes(ui, kit, bar, &names, on);
+                match self.slot {
+                    Slot::Wings => (self.size, shown) = (on, on),
+                    _ => self.tool = on.checked_sub(1).map(|i| Tool::ALL[i]),
+                }
+                r.min.y += 32.0 + GAP;
+            }
         }
-        let shown = if sized { self.size } else { 0 };
-        let fits = |i: &catalog::Item| if wanted.is_empty() { shown == 0 || i.small() == (shown == 2) } else { normal(i.name).contains(&wanted) };
-        // Al buscar se mira en todos los tipos.
-        let groups: Vec<(Slot, Vec<usize>)> = Slot::ALL
-            .into_iter()
-            .filter(|s| !wanted.is_empty() || *s == self.slot)
-            .map(|s| (s, catalog::of(s).iter().enumerate().filter(|(_, i)| fits(i)).map(|(i, _)| i).collect()))
-            .filter(|(_, l): &(Slot, Vec<usize>)| !l.is_empty())
-            .collect();
+        let list = |page: Page, fits: &dyn Fn(usize) -> bool| (page, (0..page.len()).filter(|i| fits(*i)).collect::<Vec<usize>>());
+        let mut groups = if wanted.is_empty() {
+            let page = self.page();
+            vec![list(page, &|i| shown == 0 || catalog::of(self.slot)[i].small() == (shown == 2))]
+        } else {
+            // Al buscar se mira en todos los tipos; de las armas salen los juegos enteros,
+            // o las de una herramienta si es su nombre.
+            let mut all = Vec::new();
+            for tab in Slot::TABS {
+                if tab.tool().is_none() {
+                    all.push(list(Page::One(tab), &|i| normal(catalog::of(tab)[i].name).contains(&wanted)));
+                    continue;
+                }
+                all.push(list(Page::Sets, &|i| normal(SETS[i][0].name).contains(&wanted) || "armas".starts_with(&wanted)));
+                all.extend(Tool::ALL.map(|t| list(Page::One(Slot::Arm(t)), &|_| wanted.len() > 2 && normal(t.name()).starts_with(&wanted))));
+            }
+            all
+        };
+        groups.retain(|g| !g.1.is_empty());
         if groups.is_empty() {
             text(ui.painter(), pos2(r.center().x, r.top() + 120.0), Align2::CENTER_CENTER, "Ningún cosmético se llama así", plain(14.0), FAINT);
             return None;
@@ -470,25 +574,24 @@ impl Closet {
         let mut hovered = None;
         let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(r.min, pos2(r.right() + 4.0, r.bottom()))).id_salt("cuadro-cosmeticos"));
         // Cada tipo recuerda por dónde ibas.
-        ScrollArea::vertical().auto_shrink(false).id_salt(("cosmeticos", self.slot, wanted.is_empty(), shown)).show(&mut child, |ui| {
-            for (slot, list) in &groups {
+        ScrollArea::vertical().auto_shrink(false).id_salt(("cosmeticos", self.page(), wanted.is_empty(), shown)).show(&mut child, |ui| {
+            for (page, list) in &groups {
                 let head = if wanted.is_empty() { 1.0 } else { 30.0 };
                 let rows = list.len().div_ceil(columns as usize) as f32;
                 let (_, space) = ui.allocate_space(vec2(width, head + rows * (h + GAP) + 8.0));
                 if !wanted.is_empty() {
-                    text(ui.painter(), space.min + vec2(2.0, 13.0), Align2::LEFT_CENTER, slot.name(), strong(14.0), WHITE);
+                    text(ui.painter(), space.min + vec2(2.0, 13.0), Align2::LEFT_CENTER, page.title(), strong(14.0), WHITE);
                 }
                 for (n, i) in list.iter().enumerate() {
                     let (column, row) = ((n % columns as usize) as f32, (n / columns as usize) as f32);
                     let card = kit::snap(ui, Rect::from_min_size(space.min + vec2(column * (w + GAP), head + row * (h + GAP)), vec2(w, h)));
                     if ui.is_rect_visible(card) {
-                        let (clicked, over) = self.card(ui, kit, dress, card, (*slot, *i));
+                        let (clicked, over) = self.card(ui, kit, dress, card, (*page, *i));
                         if over {
-                            hovered = Some((*slot, *i));
+                            hovered = Some((*page, *i));
                         }
                         if clicked {
-                            let on = dress.worn[slot.index()] == Some(*i);
-                            out = Some((*slot, (!on).then_some(*i)));
+                            out = Some((*page, (!page.on(dress, *i)).then_some(*i)));
                         }
                     }
                 }
@@ -505,8 +608,16 @@ impl Closet {
                 self.peeked = texture.map(|t| (what, t));
             }
         }
-        if let Some((slot, Some(_))) = out {
-            self.turn_to(slot);
+        match out {
+            Some((Page::One(slot), Some(_))) => {
+                self.turn_to(slot);
+                self.tool = slot.tool().or(self.tool);
+            }
+            Some((Page::Sets, Some(_))) => {
+                self.turn_to(Slot::Arm(Tool::Sword));
+                self.tool = None;
+            }
+            _ => {}
         }
         // Se pierden con suavidad abajo.
         let clear = Color32::from_rgba_unmultiplied(kit::BACK.r(), kit::BACK.g(), kit::BACK.b(), 0);
@@ -515,39 +626,17 @@ impl Closet {
         out
     }
 
-    fn sizes(&mut self, ui: &mut Ui, kit: &mut Kit, r: Rect) {
-        const NAMES: [&str; 3] = ["Todas", "Grandes", "Pequeñas"];
-        let r = kit::snap(ui, r);
-        let w = r.width() / NAMES.len() as f32;
-        ui.painter().rect(r, 10.0, Color32::from_black_alpha(70), Stroke::new(kit::line(ui, 1.0), HAIR), StrokeKind::Inside);
-        for (i, name) in NAMES.into_iter().enumerate() {
-            let b = Rect::from_min_size(r.min + vec2(i as f32 * w, 0.0), vec2(w, r.height()));
-            let id = ui.scope_id().with(("talla", i));
-            let response = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let on = self.size == i;
-            let hot = kit.hover(ui, id, response.hovered());
-            let lit = kit.ease(ui, id.with("elegida"), on, 0.14);
-            let p = ui.painter();
-            p.rect_filled(b.shrink(3.0), 8.0, Color32::from_white_alpha((12.0 * hot + 26.0 * lit) as u8));
-            text(p, b.center(), Align2::CENTER_CENTER, name, if on { strong(12.5) } else { plain(12.5) }, mix(mix(DIM, WHITE, hot), WHITE, lit));
-            if response.clicked() {
-                self.size = i;
-            }
-        }
-    }
-
     /// Una tarjeta: clic para ponérselo o quitárselo.
-    fn card(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, r: Rect, (slot, i): Spot) -> (bool, bool) {
-        let item = &catalog::of(slot)[i];
-        let id = ui.scope_id().with(("cosmetico", slot, i));
+    fn card(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, r: Rect, (page, i): Spot) -> (bool, bool) {
+        let id = ui.scope_id().with(("cosmetico", page, i));
         let response = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let over = response.hovered();
         let hot = kit.hover(ui, id, over);
-        let on = kit.ease(ui, id.with("puesto"), dress.worn[slot.index()] == Some(i), 0.16);
+        let on = kit.ease(ui, id.with("puesto"), page.on(dress, i), 0.16);
         let now = ui.input(|i| i.time);
         let art = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - FOOT));
         let ppp = ui.ctx().pixels_per_point();
-        let shelf = self.shelves[slot.index()].get_or_insert_with(|| Shelf::new(ui, slot, [(art.width() * ppp).round() as usize, (art.height() * ppp).round() as usize]));
+        let shelf = self.shelves[page.index()].get_or_insert_with(|| Shelf::new(ui, page, [(art.width() * ppp).round() as usize, (art.height() * ppp).round() as usize]));
         shelf.gather(now);
         let p = ui.painter();
         p.rect_filled(r, 13.0, mix(CARD, CARD_HI, hot));
@@ -557,7 +646,7 @@ impl Closet {
         p.rect_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 13, se: 13 }, mix(Color32::from_black_alpha(46), tint(GREEN, 0.16), on));
         if let Some(since) = shelf.since[i] {
             let shown = (((now - since) / 0.2) as f32).clamp(0.0, 1.0);
-            let live = self.peeked.as_ref().filter(|l| l.0 == (slot, i));
+            let live = self.peeked.as_ref().filter(|l| l.0 == (page, i));
             let k = if live.is_some() { hot } else { 0.0 };
             // Con las dos a medias se vería a través: la quieta no se va del todo
             // hasta que la otra la tapa.
@@ -570,7 +659,7 @@ impl Closet {
         }
         p.rect_stroke(r, 13.0, Stroke::new(kit::line(ui, 1.0 + 0.6 * on), mix(mix(HAIR, Color32::from_white_alpha(34), hot), GREEN, on)), StrokeKind::Inside);
         let room = if on > 0.0 { 16.0 * on } else { 0.0 };
-        let name = |size: f32| p.layout_no_wrap(item.name.into(), strong(size), mix(mix(DIM, WHITE, hot), WHITE, on));
+        let name = |size: f32| p.layout_no_wrap(page.name(i).into(), strong(size), mix(mix(DIM, WHITE, hot), WHITE, on));
         let mut g = name(12.5);
         if g.size().x + room > foot.width() - 14.0 {
             g = name(11.0);
@@ -584,33 +673,50 @@ impl Closet {
     }
 
     /// Tu personaje con lo que lleves puesto.
-    fn figure(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, r: Rect) -> Option<(Slot, Option<usize>)> {
+    fn figure(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, r: Rect) -> Option<(Page, Option<usize>)> {
         const LOW: f32 = 92.0;
         let id = ui.scope_id().with("personaje");
-        self.doll.focus = Some(self.slot);
+        let page = self.page();
+        self.doll.focus = Some(match page {
+            Page::One(slot) => slot,
+            // De un juego, cada vez con una de las que lleva.
+            Page::Sets => {
+                let all: Vec<Slot> = Tool::ALL.map(Slot::Arm).into_iter().filter(|s| dress.worn[s.index()].is_some()).collect();
+                let turn = (ui.input(|i| i.time) / 3.0) as usize;
+                all.get(turn % all.len().max(1)).copied().unwrap_or(self.slot)
+            }
+        });
         figure(ui, kit, &mut self.doll, &mut self.turn, dress, self.act, best_view(self.slot), r, LOW);
         let foot = Rect::from_min_max(pos2(r.left() + 1.0, r.bottom() - LOW), r.max - vec2(1.0, 1.0));
 
         // Debajo: qué llevas de este tipo y cómo quieres verlo moverse.
-        let worn = dress.worn[self.slot.index()].and_then(|i| catalog::of(self.slot).get(i));
+        let worn = match page {
+            Page::One(slot) => dress.worn[slot.index()].and_then(|i| catalog::of(slot).get(i)).map(|i| i.name.to_string()),
+            Page::Sets => match (dress.set(), Tool::ALL.into_iter().filter(|t| dress.worn[Slot::Arm(*t).index()].is_some()).count()) {
+                (Some(i), _) => Some(page.name(i).to_string()),
+                (_, 0) => None,
+                (_, 1) => Some("1 herramienta".into()),
+                (_, n) => Some(format!("{n} herramientas")),
+            },
+        };
         let y = foot.top() + 18.0;
         let mut out = None;
         match worn {
-            Some(item) => {
-                let g = ui.painter().layout_no_wrap(item.name.into(), strong(14.5), WHITE);
+            Some(name) => {
+                let g = ui.painter().layout_no_wrap(name, strong(14.5), WHITE);
                 let left = foot.center().x - (g.size().x + 32.0) / 2.0;
                 let end = left + g.size().x;
                 ui.painter().galley(pos2(left, y - g.size().y / 2.0).round(), g, WHITE);
                 let b = Rect::from_center_size(pos2(end + 20.0, y), Vec2::splat(26.0));
                 let off = kit.button(ui, b, "quitar", Some(sign::CLOSE), "", Look::Ghost);
                 if off.hovered() {
-                    kit.tip(b, "Quitar");
+                    kit.tip(b, if self.slot.tool().is_some() { "Volver al aspecto normal" } else { "Quitar" });
                 }
                 if off.clicked() {
-                    out = Some((self.slot, None));
+                    out = Some((page, None));
                 }
             }
-            None => _ = text(ui.painter(), pos2(foot.center().x, y), Align2::CENTER_CENTER, "Nada puesto", plain(13.5), FAINT),
+            None => _ = text(ui.painter(), pos2(foot.center().x, y), Align2::CENTER_CENTER, if self.slot.tool().is_some() { "Aspecto normal" } else { "Nada puesto" }, plain(13.5), FAINT),
         }
         let (w, h) = (((foot.width() - 24.0) / 5.0).min(52.0).floor(), 34.0);
         let bar = Rect::from_center_size(pos2(foot.center().x, foot.bottom() - 28.0), vec2(w * 5.0, h)).translate(vec2(0.5, 0.5));
@@ -633,6 +739,29 @@ impl Closet {
         }
         out
     }
+}
+
+/// Unos botones en fila de los que hay uno elegido. Devuelve cuál.
+fn sizes(ui: &mut Ui, kit: &mut Kit, r: Rect, names: &[&str], chosen: usize) -> usize {
+    let mut out = chosen;
+    let r = kit::snap(ui, r);
+    let w = r.width() / names.len() as f32;
+    ui.painter().rect(r, 10.0, Color32::from_black_alpha(70), Stroke::new(kit::line(ui, 1.0), HAIR), StrokeKind::Inside);
+    for (i, name) in names.iter().enumerate() {
+        let b = Rect::from_min_size(r.min + vec2(i as f32 * w, 0.0), vec2(w, r.height()));
+        let id = ui.scope_id().with(("talla", names.len(), i));
+        let response = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let on = chosen == i;
+        let hot = kit.hover(ui, id, response.hovered());
+        let lit = kit.ease(ui, id.with("elegida"), on, 0.14);
+        let p = ui.painter();
+        p.rect_filled(b.shrink(3.0), 8.0, Color32::from_white_alpha((12.0 * hot + 26.0 * lit) as u8));
+        text(p, b.center(), Align2::CENTER_CENTER, name, if on { strong(12.5) } else { plain(12.5) }, mix(mix(DIM, WHITE, hot), WHITE, lit));
+        if response.clicked() {
+            out = i;
+        }
+    }
+    out
 }
 
 /// Cuánto gira al arrastrarlo: lo que tienes delante va hacia donde llevas el ratón,
@@ -715,6 +844,7 @@ pub(crate) fn figure(ui: &mut Ui, kit: &mut Kit, doll: &mut Doll, turn: &mut Tur
     let beside = kit.ease(ui, id.with("mascota"), on(Slot::Pet), 0.35);
     let back = kit.ease(ui, id.with("espalda"), on(Slot::Body), 0.35);
     let around = kit.ease(ui, id.with("aura"), on(Slot::Aura), 0.35);
+    let arms = kit.ease(ui, id.with("arma"), doll.focus.is_some_and(|s| s.tool().is_some() && on(s)), 0.35);
     let near = stand.height() / 46.0;
     // Una baja y una muerte llenan varios bloques: se ven enteras, de más lejos.
     let scene = doll.focus.filter(|s| matches!(s, Slot::Kill | Slot::Death)).and_then(|s| catalog::of(s).get(dress.worn[s.index()]?)?.spark());
@@ -722,7 +852,7 @@ pub(crate) fn figure(ui: &mut Ui, kit: &mut Kit, doll: &mut Doll, turn: &mut Tur
         Some(s) => ((r.width() / s.room[0]).min(stand.height() / s.room[1]) / 16.0 / near, s.room[1] * 8.0 - 17.0),
         // Al elegir mascota tienen que caber los dos, sea como sea de grande.
         None if doll.focus == Some(Slot::Pet) && beside > 0.0 && doll.wide > 0.0 => (((r.width() / 2.0 - 10.0) / doll.wide / near).clamp(0.3, 1.0), 0.0),
-        None => (1.0 - (0.32 * wide.max(around)).max(0.24 * back).max(0.12 * beside), 0.0),
+        None => (1.0 - (0.32 * wide.max(around)).max(0.28 * arms).max(0.24 * back).max(0.12 * beside), 0.0),
     };
     let slow = if kit.still { 0.0 } else { 0.3 };
     let zoom = near * turn.zoom * ui.ctx().animate_value_with_time(id.with("lejos"), far, slow);
@@ -811,6 +941,22 @@ mod tests {
         let strong = |p: &[u8; 4]| p[3] > 200 && p[which] > 90 && (0..3).all(|i| i == which || p[i] < p[which] / 3);
         let all: Vec<f32> = picture.px.iter().enumerate().filter(|(_, p)| strong(p)).map(|(i, _)| (i % w) as f32 - w as f32 / 2.0).collect();
         (all.len(), all.iter().sum::<f32>() / all.len().max(1) as f32)
+    }
+
+    /// Un juego de armas se pone y se quita entero, y se sabe cuándo está.
+    #[test]
+    fn a_set_is_worn_whole() {
+        let mut dress = Dress::default();
+        let mut wear = |dress: &mut Dress, page: Page, to: Option<usize>| page.change(to).into_iter().for_each(|(s, on)| dress.worn[s.index()] = on);
+        assert_eq!((dress.set(), dress.shown(Slot::Arm(Tool::Sword))), (None, Slot::Arm(Tool::Sword)));
+        wear(&mut dress, Page::Sets, Some(2));
+        assert!(Page::Sets.on(&dress, 2) && !Page::Sets.on(&dress, 1));
+        assert_eq!(dress.worn.iter().flatten().count(), 6);
+        assert_eq!(dress.set(), Some(2));
+        wear(&mut dress, Page::One(Slot::Arm(Tool::Sword)), None);
+        assert_eq!((dress.set(), dress.shown(Slot::Arm(Tool::Sword))), (None, Slot::Arm(Tool::Pickaxe)));
+        wear(&mut dress, Page::Sets, None);
+        assert_eq!(dress.worn.iter().flatten().count(), 0);
     }
 
     #[test]

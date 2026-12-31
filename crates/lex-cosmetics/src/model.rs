@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::light::{Glow, Pane};
 use crate::molang::{Names, Script, Values};
 use crate::sparks::Spark;
 
@@ -84,6 +85,10 @@ impl Cube {
     fn has(&self, face: Face) -> bool {
         self.only.is_empty() || self.only.contains(&face)
     }
+    /// Todos sus números valen.
+    pub fn sound(&self) -> bool {
+        [self.origin, self.size, self.pivot, self.rotation].iter().flatten().chain([&self.inflate]).all(|v| v.is_finite())
+    }
 }
 
 /// Movimiento de un hueso: fórmulas para girar (grados), mover (píxeles) y
@@ -111,6 +116,8 @@ pub struct Bone {
     pub motion: Motion,
     /// Brilla en la oscuridad.
     pub glow: bool,
+    /// Sus caras de luz.
+    pub panes: Vec<Pane>,
 }
 
 #[derive(Clone, Default)]
@@ -120,7 +127,10 @@ pub struct Model {
     pub before: Vec<String>,
     /// Y lo que no tiene huesos, sino partículas.
     pub sparks: Option<&'static Spark>,
+    /// Los dibujos de luz de verdad que llevan sus huesos.
+    pub lights: Vec<Glow>,
 }
+
 /// En las animaciones, hacia qué lado va la x respecto a la del modelo. Medido
 /// en el juego: hacia el mismo.
 pub const ACROSS: f32 = 1.0;
@@ -145,7 +155,7 @@ impl Model {
 
     /// Añade un hueso y lo devuelve para ponerle cubos y movimiento.
     pub fn bone(&mut self, name: &str, parent: &str, pivot: V3) -> &mut Bone {
-        self.bones.push(Bone { name: name.into(), parent: parent.into(), pivot, rotation: [0.0; 3], cubes: Vec::new(), motion: Motion::default(), glow: false });
+        self.bones.push(Bone { name: name.into(), parent: parent.into(), pivot, rotation: [0.0; 3], cubes: Vec::new(), motion: Motion::default(), glow: false, panes: Vec::new() });
         self.bones.last_mut().unwrap()
     }
 
@@ -192,18 +202,43 @@ impl Bone {
         }
         self
     }
-    pub fn rotates(&mut self, x: impl Into<String>, y: impl Into<String>, z: impl Into<String>) -> &mut Self {
-        self.motion.rotation = [x.into(), y.into(), z.into()];
+    pub fn rotates(&mut self, x: impl Says, y: impl Says, z: impl Says) -> &mut Self {
+        self.motion.rotation = [x.says(), y.says(), z.says()];
         self
     }
-    pub fn moves(&mut self, x: impl Into<String>, y: impl Into<String>, z: impl Into<String>) -> &mut Self {
-        self.motion.position = [x.into(), y.into(), z.into()];
+    pub fn moves(&mut self, x: impl Says, y: impl Says, z: impl Says) -> &mut Self {
+        self.motion.position = [x.says(), y.says(), z.says()];
         self
     }
-    pub fn scales(&mut self, all: impl Into<String>) -> &mut Self {
-        let all = all.into();
+    pub fn scales(&mut self, all: impl Says) -> &mut Self {
+        let all = all.says();
         self.motion.scale = [all.clone(), all.clone(), all];
         self
+    }
+}
+
+/// Lo que vale como fórmula de un movimiento: un texto, una cuenta o un número suelto.
+pub trait Says {
+    fn says(self) -> String;
+}
+impl Says for &str {
+    fn says(self) -> String {
+        self.to_string()
+    }
+}
+impl Says for String {
+    fn says(self) -> String {
+        self
+    }
+}
+impl Says for &String {
+    fn says(self) -> String {
+        self.clone()
+    }
+}
+impl Says for f32 {
+    fn says(self) -> String {
+        crate::formula::M::N(self).into()
     }
 }
 
@@ -233,6 +268,15 @@ pub struct Sheet {
     pub density: f32,
 }
 
+impl Sheet {
+    /// Todos los momentos en un solo dibujo, uno debajo de otro.
+    pub fn film(&self) -> Picture {
+        let mut all = Picture { w: self.size[0], h: self.size[1] * self.frames.len(), px: Vec::with_capacity(self.size[0] * self.size[1] * self.frames.len()) };
+        self.frames.iter().for_each(|f| all.px.extend_from_slice(&f.px));
+        all
+    }
+}
+
 /// Cuánto miden las caras de un cubo, en píxeles.
 fn face_size(face: Face, size: V3, density: f32) -> [usize; 2] {
     let [x, y, z] = size.map(|s| if s > 0.0 { (s * density).round().max(1.0) as usize } else { 0 });
@@ -244,7 +288,7 @@ fn face_size(face: Face, size: V3, density: f32) -> [usize; 2] {
 }
 
 /// El punto del modelo que cae en un sitio (0–1) de una cara.
-fn on_face(face: Face, o: V3, s: V3, u: f32, v: f32) -> V3 {
+pub(crate) fn on_face(face: Face, o: V3, s: V3, u: f32, v: f32) -> V3 {
     let (x, y, z) = (|t: f32| o[0] + s[0] * t, |t: f32| o[1] + s[1] * t, |t: f32| o[2] + s[2] * t);
     match face {
         Face::North => [x(u), y(1.0 - v), z(0.0)],
@@ -331,8 +375,35 @@ impl Model {
 
     /// El modelo en el formato del juego.
     pub fn geometry(&self, id: &str, sheet: &Sheet) -> Value {
+        // Por un solo número roto el juego descarta el archivo entero y, sin sus modelos,
+        // deja de dibujar al jugador: ese cubo se queda fuera.
+        let cubes = |i: usize| -> Vec<Value> {
+            let sound = self.bones[i].cubes.iter().enumerate().filter(|(_, c)| c.sound());
+            sound
+                .map(|(j, c)| {
+                    let uv: serde_json::Map<String, Value> = Face::ALL
+                        .iter()
+                        .filter_map(|f| sheet.places.get(&(i, j, *f)).map(|[x, y, w, h]| (f.name().to_string(), json!({ "uv": [x, y], "uv_size": [w, h] }))))
+                        .collect();
+                    let mut cube = json!({ "origin": c.origin.map(tidy), "size": c.size.map(tidy), "uv": uv });
+                    if c.inflate != 0.0 {
+                        cube["inflate"] = json!(tidy(c.inflate));
+                    }
+                    if c.rotation != [0.0; 3] {
+                        (cube["pivot"], cube["rotation"]) = (json!(c.pivot.map(tidy)), json!(c.rotation.map(tidy)));
+                    }
+                    cube
+                })
+                .collect()
+        };
+        Model::shape(id, sheet.size, &self.bones.iter().collect::<Vec<_>>(), cubes)
+    }
+
+    /// Unos huesos con sus cubos, y los del jugador de los que cuelgan, como los quiere el
+    /// juego.
+    pub(crate) fn shape(id: &str, size: [usize; 2], own: &[&Bone], cubes: impl Fn(usize) -> Vec<Value>) -> Value {
         let mut needed: Vec<&str> = Vec::new();
-        for bone in &self.bones {
+        for bone in own {
             let mut at = bone.parent.as_str();
             while let Some((name, up, _)) = SKELETON.iter().find(|s| s.0 == at) {
                 if !needed.contains(name) {
@@ -349,7 +420,7 @@ impl Model {
             }
             bones.push(b);
         }
-        for (i, bone) in self.bones.iter().enumerate() {
+        for (i, bone) in own.iter().enumerate() {
             let mut b = json!({ "name": bone.name, "pivot": bone.pivot.map(tidy) });
             // Sin padre: va por libre, como las mascotas.
             if !bone.parent.is_empty() {
@@ -358,32 +429,14 @@ impl Model {
             if bone.rotation != [0.0; 3] {
                 b["rotation"] = json!(bone.rotation.map(tidy));
             }
-            let cubes: Vec<Value> = bone
-                .cubes
-                .iter()
-                .enumerate()
-                .map(|(j, c)| {
-                    let uv: serde_json::Map<String, Value> = Face::ALL
-                        .iter()
-                        .filter_map(|f| sheet.places.get(&(i, j, *f)).map(|[x, y, w, h]| (f.name().to_string(), json!({ "uv": [x, y], "uv_size": [w, h] }))))
-                        .collect();
-                    let mut cube = json!({ "origin": c.origin.map(tidy), "size": c.size.map(tidy), "uv": uv });
-                    if c.inflate != 0.0 {
-                        cube["inflate"] = json!(tidy(c.inflate));
-                    }
-                    if c.rotation != [0.0; 3] {
-                        (cube["pivot"], cube["rotation"]) = (json!(c.pivot.map(tidy)), json!(c.rotation.map(tidy)));
-                    }
-                    cube
-                })
-                .collect();
-            if !cubes.is_empty() {
-                b["cubes"] = json!(cubes);
+            let all = cubes(i);
+            if !all.is_empty() {
+                b["cubes"] = json!(all);
             }
             bones.push(b);
         }
         json!({
-            "description": { "identifier": id, "texture_width": sheet.size[0], "texture_height": sheet.size[1], "visible_bounds_width": 8, "visible_bounds_height": 7, "visible_bounds_offset": [0, 1.5, 0] },
+            "description": { "identifier": id, "texture_width": size[0], "texture_height": size[1], "visible_bounds_width": 8, "visible_bounds_height": 7, "visible_bounds_offset": [0, 1.5, 0] },
             "bones": bones,
         })
     }
@@ -408,7 +461,7 @@ impl Model {
 }
 
 /// Números cortos en los archivos.
-fn tidy(v: f32) -> f64 {
+pub(crate) fn tidy(v: f32) -> f64 {
     (f64::from(v) * 1000.0).round() / 1000.0
 }
 
@@ -417,6 +470,8 @@ fn tidy(v: f32) -> f64 {
 pub struct Moves {
     bones: Vec<Option<[[Option<Script>; 3]; 3]>>,
     before: Vec<Script>,
+    /// De cada dibujo de luz: lo que se corre, lo que alumbra y su color.
+    lights: Vec<[Option<Script>; 6]>,
 }
 
 impl Moves {
@@ -439,7 +494,22 @@ impl Moves {
             bones.push(Some([read(&b.motion.rotation)?, read(&b.motion.position)?, read(&b.motion.scale)?]));
         }
         let before = model.before.iter().map(|t| Script::new(t, names)).collect::<Result<_, _>>()?;
-        Ok(Moves { bones, before })
+        let mut lights = Vec::new();
+        for g in &model.lights {
+            let mut all: [Option<Script>; 6] = Default::default();
+            for (o, t) in all.iter_mut().zip(g.slide.iter().chain([&g.power]).chain(&g.hue)).filter(|(_, t)| !t.is_empty()) {
+                *o = Some(Script::new(t, names).map_err(|e| format!("luz: {e}"))?);
+            }
+            lights.push(all);
+        }
+        Ok(Moves { bones, before, lights })
+    }
+
+    /// Cuánto se corre ahora un dibujo de luz, y su color y lo que alumbra.
+    pub fn light(&self, i: usize, values: &Values) -> ([f32; 2], [f32; 4]) {
+        let Some(all) = self.lights.get(i) else { return ([0.0; 2], [1.0; 4]) };
+        let at = |k: usize, or: f32| all[k].as_ref().map_or(or, |s| s.value(values));
+        ([at(0, 0.0), at(1, 0.0)], [at(3, 1.0), at(4, 1.0), at(5, 1.0), at(2, 1.0)])
     }
 
     /// Ese hueso no se mueve por su cuenta.

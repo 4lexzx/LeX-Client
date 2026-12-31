@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use egui::{ColorImage, Rect, TextureHandle, TextureOptions, Ui, pos2, vec2};
+use lex_cosmetics::arms::Tool;
 use lex_cosmetics::catalog::Slot;
 use lex_core::channel::value;
 use lex_core::config::Profiles;
@@ -29,7 +30,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::info;
 use crate::game::world::{self, Event};
-use crate::game::{effects, hands, held, items, molang, offsets, options, packs, players, sounds, swirls, view, wardrobe};
+use crate::game::{effects, hands, held, items, molang, offsets, options, outline, packs, players, sounds, swirls, view, wardrobe, weapons};
 use crate::input::{ESCAPE, Input, LBUTTON, RBUTTON, RETURN, gameinput, window};
 #[cfg(feature = "dev")]
 use crate::warning;
@@ -373,6 +374,16 @@ impl App {
         let m = c.module("Sonidos de combate");
         let own = Some(m.choice("Al golpear")).filter(|i| m.enabled && *i > 0).and_then(|i| lex_core::catalog::HIT_SOUNDS.get(i));
         sounds::configure(own.map(|name| (*name, m.float("Volumen"))), m.on("Solo el tuyo"));
+        let m = c.module("Armas 3D");
+        let tools = Tool::ALL.map(|t| match m.choice("Herramientas") {
+            0 => true,
+            1 => matches!(t, Tool::Sword | Tool::Pickaxe | Tool::Bow),
+            _ => m.on(t.name()),
+        });
+        weapons::configure(weapons::How { on: m.enabled, hit: m.on("Efecto propio al golpear"), arrow: m.on("Flecha propia"), everyone: m.on("También las de los demás"), tools });
+        world::set_value(value::WEAPON, Some([bit(m.enabled && m.on("Estela al golpear")), 0.0, 0.0, 0.0]));
+        let m = c.module("Borde de bloque");
+        outline::configure(m.enabled.then(|| outline::How { mode: m.choice("Modo de color"), color: m.color("Color"), second: m.color("Segundo color"), speed: m.float("Velocidad"), thick: m.float("Grosor"), neon: m.choice("Estilo") == 1 }));
         let m = c.module("Objeto en la mano");
         for (which, side, skip) in [(value::HAND_RIGHT, 1.0, 2), (value::HAND_LEFT, -1.0, 1)] {
             let at = |name: &str, by: f32| m.float(name) * by + value::HAND_ZERO;
@@ -671,9 +682,10 @@ impl App {
         world::set_value(value::HITBOX, boxes.enabled.then(|| parts_of(boxes.color("Color"))));
         let bit = |name: &str| f32::from(u8::from(boxes.on(name)));
         // Lo que mide un píxel de la pantalla a un bloque de distancia.
-        let fov = if boxes.enabled { view::fov(self.size, now) } else { None }.or_else(|| options::get("gfx_field_of_view")).unwrap_or(70.0);
-        let pixel = 2.0 * (fov.clamp(5.0, 170.0) / 2.0).to_radians().tan() / self.size[1].max(1) as f32;
-        world::set_value(value::HITBOX_HOW, boxes.enabled.then(|| [bit("Tu hitbox en F5"), bit("Altura de los ojos"), bit("Hacia dónde mira"), pixel * boxes.float("Grosor")]));
+        let pixel = |fov: f32| 2.0 * (fov.clamp(5.0, 170.0) / 2.0).to_radians().tan() / self.size[1].max(1) as f32;
+        let fov = options::get("gfx_field_of_view").unwrap_or(70.0);
+        outline::seen(pixel(fov));
+        world::set_value(value::HITBOX_HOW, boxes.enabled.then(|| [bit("Tu hitbox en F5"), bit("Altura de los ojos"), bit("Hacia dónde mira"), pixel(view::fov(self.size, now).unwrap_or(fov)) * boxes.float("Grosor")]));
     }
 
     fn each_second(&mut self, input: &Input, now: f64) {

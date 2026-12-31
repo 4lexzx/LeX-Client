@@ -118,6 +118,9 @@ fn start() {
     if let Some(h) = &offsets.held {
         game::held::install(base, h);
     }
+    if let Some(o) = &offsets.outline {
+        game::outline::install(base, o);
+    }
     if !input::cursor::install() {
         warning!("el control del cursor quedó incompleto");
     }

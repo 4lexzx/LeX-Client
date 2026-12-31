@@ -3,9 +3,12 @@
 //! Se lee con las mismas funciones que usa el juego para sus animaciones, y solo
 //! desde su mismo hilo, mientras prepara a tu jugador.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+use lex_cosmetics::arms::Tool;
 
 use super::memory::{read, text};
 use super::offsets::Hands;
@@ -52,6 +55,43 @@ fn method(object: usize, at: u32, module: &std::ops::Range<usize>) -> Option<usi
 
 pub fn held() -> [Option<Held>; 2] {
     HELD.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// La herramienta que llevas en la mano, si es de las que pueden cambiar de aspecto.
+pub fn tool() -> Option<Tool> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())[0].as_ref().and_then(|h| tool_of(&h.name))
+}
+fn tool_of(name: &str) -> Option<Tool> {
+    // Las de un complemento llevan delante de quién son: esas se quedan como están.
+    let kind = name.rsplit('_').next().filter(|_| !name.contains(':'))?;
+    Tool::ALL.into_iter().find(|t| t.key() == kind)
+}
+
+thread_local! {
+    /// Los últimos objetos por los que se ha preguntado: su ficha, la huella de su nombre y
+    /// qué son.
+    static KNOWN: RefCell<Vec<(usize, u64, Option<Tool>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Qué herramienta es un objeto del juego, por su ficha. Se pregunta con cada mano que se
+/// dibuja: el nombre se lee una vez.
+pub fn tool_at(item: usize) -> Option<Tool> {
+    // Delante del nombre va su huella: si en ese sitio hay ahora otro objeto, no coincide.
+    let print = NAME.load(Ordering::Relaxed).checked_sub(8).and_then(|at| read::<u64>(item + at)).unwrap_or(0);
+    let known = |all: &RefCell<Vec<(usize, u64, Option<Tool>)>>| all.borrow().iter().find(|k| (k.0, k.1) == (item, print)).map(|k| k.2);
+    if print != 0 && let Some(tool) = KNOWN.with(known) {
+        return tool;
+    }
+    let tool = name_of(item).and_then(|n| tool_of(&n));
+    if print != 0 {
+        KNOWN.with_borrow_mut(|all| {
+            if all.len() >= 32 {
+                all.clear();
+            }
+            all.push((item, print, tool));
+        });
+    }
+    tool
 }
 
 /// El nombre está en la ficha como «minecraft:diamond_sword»; dónde, se aprende
@@ -115,6 +155,21 @@ pub unsafe fn see(actor: usize) {
         let fresh = [main, other].map(|s| if s.is_null() { None } else { look(s, module.start, h) });
         if let Ok(mut held) = HELD.try_lock() {
             *held = fresh;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_knows_a_tool_by_its_name() {
+        for (name, tool) in [("diamond_sword", Tool::Sword), ("wooden_pickaxe", Tool::Pickaxe), ("netherite_axe", Tool::Axe), ("stone_shovel", Tool::Shovel), ("golden_hoe", Tool::Hoe), ("bow", Tool::Bow)] {
+            assert_eq!(tool_of(name), Some(tool), "{name}");
+        }
+        for name in ["crossbow", "stick", "swordfish", "wool", "otro:iron_sword", ""] {
+            assert_eq!(tool_of(name), None, "{name}");
         }
     }
 }

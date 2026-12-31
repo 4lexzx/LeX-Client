@@ -30,7 +30,7 @@ fn moment(p: f32) -> f32 {
 /// pasar la hoja y se apagan detrás. `sweep`, en grados, y `when`, entre qué
 /// dos momentos.
 #[allow(clippy::too_many_arguments)]
-fn slash(m: &mut Model, name: &str, parent: &str, at: V3, radius: [f32; 2], sweep: [f32; 2], when: [f32; 2], n: usize, r: Ramp) {
+pub(super) fn slash(m: &mut Model, name: &str, parent: &str, at: V3, radius: [f32; 2], sweep: [f32; 2], when: [f32; 2], n: usize, r: Ramp) {
     let c = C.turn();
     for i in 0..n {
         let (p, q) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);

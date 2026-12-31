@@ -9,9 +9,8 @@
 //! cuánto dura, `lex_sc` por dónde va (0–1) y `lex_sp` con cuánta fuerza;
 //! `lex_tj` y `lex_tl` segundos desde el último salto y el último aterrizaje,
 //! `lex_ja`–`jd` y `lex_la`–`lc` sus golpes, por turnos; `lex_t` el golpe que das;
-//! `lex_x` volar; `lex_b` por dónde va el aleteo (grados), `lex_e` con cuánta
-//! fuerza y `lex_z` cuánto se sacude. Y las del
-//! cuerpo: `lex_v` correr (1 = esprint), `lex_a` en el aire, `lex_f` caída en
+//! `lex_x` volar; `lex_b` por dónde va el aleteo (grados) y `lex_e` con cuánta
+//! fuerza. Y las del cuerpo: `lex_v` correr (1 = esprint), `lex_a` en el aire, `lex_f` caída en
 //! bloques por segundo, `lex_y` giro, `lex_s` agachado, `lex_n` nadar, `lex_p`
 //! fase del viento, `lex_k` paso, `lex_j` salto y `lex_l` aterrizaje (de golpe, y
 //! se apagan), `lex_h1`–`3` lo que suben las alas al pisar y al caer, `lex_r1`–`3`
@@ -40,7 +39,7 @@ pub const OWN: usize = 10;
 
 /// Lo que valen al principio.
 pub fn start() -> Vec<String> {
-    let zero = ["dt", "v", "a", "f", "y", "s", "n", "x", "t", "p", "k", "j", "l", "lf", "g", "u", "b", "e", "z", "h1", "h2", "h3", "r1", "r2", "r3", "ha", "hb", "hc", "ra", "rb", "rc", "ja", "jb", "jc", "jd", "la", "lb", "lc", "wb1", "qb", "sp", "sc"];
+    let zero = ["dt", "v", "a", "f", "y", "s", "n", "x", "t", "p", "k", "j", "l", "lf", "g", "u", "b", "e", "h1", "h2", "h3", "r1", "r2", "r3", "ha", "hb", "hc", "ra", "rb", "rc", "ja", "jb", "jc", "jd", "la", "lb", "lc", "wb1", "qb", "sp", "sc"];
     let mut out: Vec<String> = zero.iter().map(|v| format!("variable.lex_{v} = 0;")).collect();
     out.extend((0..OWN).map(|i| format!("variable.lex_o{i} = 0;")));
     for s in STATES {
@@ -121,13 +120,6 @@ pub fn each_frame() -> Vec<String> {
         // rápido al correr, y con todo en el aire.
         "variable.lex_b = math.mod(variable.lex_b + variable.lex_dt * (185 + variable.lex_v * 165 - variable.lex_s * 75 + variable.lex_a * 60 + variable.lex_x * 290), 36000);".to_string(),
         "variable.lex_e = 0.95 + math.sin(query.life_time * 37) * 0.15 + math.min(variable.lex_v, 1.2) * 0.12;".to_string(),
-        // Sacudidas: al correr y al caer por el aire, al aterrizar, al pegar, y
-        // de vez en cuando porque sí.
-        follow(
-            "z",
-            "math.min(variable.lex_v, 1.2) * (0.55 + math.sin(query.life_time * 173) * math.sin(query.life_time * 97 + 40) * 0.4) * (1 - variable.lex_a) + (1 - math.min(variable.lex_v * 3, 1)) * math.clamp(math.sin(query.life_time * 43) * 12 - 10.9, 0, 1) * (1 - variable.lex_s) + variable.lex_a * math.clamp(variable.lex_f / 14, 0, 1) + variable.lex_l * 0.6 + variable.lex_t * 0.5",
-            11.0,
-        ),
     ]);
     // Suben y bajan con el paso, con el aire al caer y de golpe al aterrizar.
     let lift = "math.sin(variable.lex_k * 2) * variable.lex_wb1 * 4 + variable.lex_wc1 * math.clamp(variable.lex_f, 0, 16) * 1.4 - variable.lex_l * 20";

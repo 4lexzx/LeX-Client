@@ -1,7 +1,7 @@
-//! Cómo se mueve cada ala. De normal aletea: de pie, andando y corriendo, cada
-//! una con su ritmo y su recorrido. Y cada cierto tiempo hace lo suyo, según lo
-//! que es: el fénix se consume y renace, las espadas salen lanzadas, el dragón
-//! del End aparece en otro sitio… En el aire, agachado y nadando toma su propia
+//! Cómo se mueve cada ala. Todas aletean: de pie, andando y corriendo, cada una con su
+//! ritmo y su recorrido. Las hay que solo hacen eso; otras, cada cierto tiempo, tienen un
+//! gesto propio según lo que son: la de hielo se sacude la nieve, el fénix se consume y
+//! renace, las espadas salen lanzadas… En el aire, agachado y nadando toma su propia
 //! postura, y cada una tiene su manera de saltar.
 //!
 //! Los números son grados. Hombro: `close` cuánto se cierra hacia atrás (0 = a
@@ -44,8 +44,10 @@ fn none() -> Each {
 
 #[derive(Clone)]
 pub struct Dance {
-    /// Cuánto dura lo suyo, en segundos.
+    /// Cuánto dura lo suyo, en segundos; 0 si solo aletea.
     pub lasts: f32,
+    /// Mientras hace lo suyo, sigue aleteando.
+    pub goes: bool,
     /// Cuentas que se hacen antes, una vez por fotograma.
     pub before: Vec<(usize, M)>,
     pub pitch: M,
@@ -68,9 +70,8 @@ pub struct Dance {
     /// El ala entera: se desplaza (hacia fuera, arriba, atrás) y crece.
     pub shift: [M; 3],
     pub whole: M,
-    /// Cuánto le afectan el paso, la caída y los giros, y cuánto se sacude.
+    /// Cuánto le afectan el paso, la caída y los giros.
     pub bounce: f32,
-    pub shake: f32,
 }
 
 // --- el aleteo de siempre ---
@@ -120,7 +121,8 @@ impl Flap {
     /// Le pone a un ala su aleteo, que es lo que hace casi siempre.
     fn on(self, d: Dance) -> Dance {
         let f = self;
-        let usual = |level: u8, m: M| var(&format!("wn{level}")) * m;
+        let goes = d.goes;
+        let usual = move |level: u8, m: M| if goes { (var(&format!("wn{level}")) + var(&format!("wa{level}"))) * m } else { var(&format!("wn{level}")) * m };
         let late = move |p: Piece| match f.kind {
             Kind::Arm => f.lag * (1.6 + p.f() * 0.5),
             Kind::Plume => f.lag * (1.6 + (1.0 - p.t()) * 2.2),
@@ -148,6 +150,7 @@ fn calm(lasts: f32) -> Dance {
     let n = || M::N(0.0);
     Dance {
         lasts,
+        goes: false,
         before: Vec::new(),
         pitch: at(1, [4.0, 4.0, 10.0, 0.0]),
         close: n(),
@@ -166,8 +169,11 @@ fn calm(lasts: f32) -> Dance {
         shift: [n(), n(), n()],
         whole: M::N(1.0),
         bounce: 1.0,
-        shake: 1.0,
     }
+}
+/// Sigue aleteando mientras hace lo suyo, que va aparte: lo que gotea, cae o chispea.
+fn along(lasts: f32) -> Dance {
+    Dance { goes: true, pitch: at(1, [0.0, 4.0, 10.0, 0.0]), ..calm(lasts) }
 }
 /// De plumas: recogidas se apilan de verdad, como las de un pájaro.
 fn plumed(lasts: f32) -> Dance {
@@ -225,16 +231,6 @@ pub(crate) fn rise(x: &M, a: f32, b: f32) -> M {
 pub(crate) fn arc(x: &M, a: f32, b: f32, c: f32, d: f32) -> M {
     smooth(clamp(min((x - a) * (1.0 / (b - a)), (d - x) * (1.0 / (d - c))), 0.0, 1.0))
 }
-/// Pasa por esos valores en esos momentos.
-pub(crate) fn keys(x: &M, points: &[(f32, f32)]) -> M {
-    let mut sum = M::N(points[0].1);
-    for w in points.windows(2) {
-        if (w[1].1 - w[0].1).abs() > 1e-3 {
-            sum = sum + rise(x, w[0].0, w[1].0) * (w[1].1 - w[0].1);
-        }
-    }
-    sum
-}
 /// El golpe del salto, por turnos (0–3), y el del aterrizaje (0–2).
 fn kick(i: usize) -> M {
     var(["ja", "jb", "jc", "jd"][i.min(3)])
@@ -250,9 +246,6 @@ fn buzz(speed: f32, from: f32) -> M {
 pub(crate) fn drift(speed: f32, from: f32) -> M {
     sin(life() * speed + from) * 0.65 + sin(life() * (speed * 1.73) + from * 2.1) * 0.35
 }
-fn step(from: f32) -> M {
-    sin(var("k") + from)
-}
 fn fly() -> M {
     var("x")
 }
@@ -266,123 +259,92 @@ fn since() -> M {
 
 // --- dragones y demás alas de piel ---
 
-/// Esmeralda: se yergue, abre las alas temblando como quien ruge, y da tres
-/// golpes de ala enormes.
+/// Esmeralda: solo aletea, despacio y con todo el recorrido.
 pub fn emerald(_: f32) -> Dance {
     let air = |lag: f32| wave(1.0, lag, 24.0) * fly();
-    let (roar, big) = (own(0), own(1));
-    let hard = |lag: f32| beat(7.0, lag);
-    Flap { pace: 0.86, close: 26.0, ..DRAKE }.on(Dance {
-        before: vec![(0, arc(&turn(), 0.0, 0.13, 0.46, 0.56)), (1, arc(&turn(), 0.48, 0.56, 0.93, 1.0))],
-        close: mix!(1: 38.0 - &roar * 31.0 + &big * hard(0.0) * 28.0, 16.0 + air(0.0) * 28.0, 66.0, 12.0 + wave(1.0, 0.0, 24.0) * 17.0) - kick(0) * 14.0,
-        raise: mix!(1: &roar * 21.0 + &big * hard(-65.0) * 20.0, 12.0 + air(-65.0) * 18.0, -48.0, -34.0) - kick(0) * 44.0 + kick(2) * 16.0,
-        fold: mix!(2: &roar * -15.0 - &big * hard(24.0) * 14.0, -12.0 - air(24.0) * 9.0, 98.0, -4.0),
-        back: mix!(2: &big * hard(34.0) * 8.0, air(34.0) * 4.0, 0.0, wave(1.0, 34.0, 24.0) * 14.0),
+    Flap { pace: 0.8, close: 27.0, raise: 14.0, curl: 13.0, ..DRAKE }.on(Dance {
+        close: mix!(1: 0.0, 16.0 + air(0.0) * 28.0, 66.0, 12.0 + wave(1.0, 0.0, 24.0) * 17.0) - kick(0) * 14.0,
+        raise: mix!(1: 0.0, 12.0 + air(-65.0) * 18.0, -48.0, -34.0) - kick(0) * 44.0 + kick(2) * 16.0,
+        fold: mix!(2: 0.0, -12.0 - air(24.0) * 9.0, 98.0, -4.0),
+        back: mix!(2: 0.0, air(34.0) * 4.0, 0.0, wave(1.0, 34.0, 24.0) * 14.0),
         fan: each(move |p| {
             let late = 34.0 + p.f() * 17.0;
-            mix!(3: own(0) * (0.72 + buzz(1900.0, p.odd()) * 0.06) - own(1) * hard(late) * 0.5, 0.45 - air(late) * 0.35, -1.1, -0.4) + kick(1) * 0.3
+            mix!(3: 0.0, 0.45 - air(late) * 0.35, -1.1, -0.4) + kick(1) * 0.3
         }),
         bend: each(move |p| {
             let late = 54.0 + p.f() * 17.0;
-            mix!(3: own(0) * (buzz(2300.0, p.odd()) * 3.0 - 7.0) + own(1) * hard(late) * 14.0, air(late) * 8.0, 2.0, wave(1.0, late, 24.0) * 22.0)
+            mix!(3: 0.0, air(late) * 8.0, 2.0, wave(1.0, late, 24.0) * 22.0)
         }),
-        whole: 1.0 + now() * &roar * 0.06,
-        ..calm(4.8)
+        ..calm(0.0)
     })
 }
 
-/// Dragón del End: desaparece y aparece en otra postura, dos veces, y a la
-/// tercera vuelve a su sitio.
+/// Dragón del End: se desvanece, aparece en otra postura y al rato vuelve a su sitio.
 pub fn ender(k: f32) -> Dance {
     let slow = |lag: f32| wave(0.55, lag, 0.0);
     let far = own(1);
     let c = turn();
     DRAKE.on(Dance {
         before: vec![
-            (1, pick(below(&c, 0.14), 0.0, pick(below(&c, 0.48), 1.0, pick(below(&c, 0.82), -1.0, 0.0)))),
-            (2, max(max(arc(&c, 0.09, 0.135, 0.145, 0.19), max(arc(&c, 0.43, 0.475, 0.485, 0.53), arc(&c, 0.77, 0.815, 0.825, 0.87))) * now(), arc(&since(), -0.05, 0.05, 0.08, 0.26))),
+            (1, pick(below(&c, 0.2), 0.0, pick(below(&c, 0.74), 1.0, 0.0))),
+            (2, max(max(arc(&c, 0.13, 0.195, 0.21, 0.28), arc(&c, 0.67, 0.735, 0.75, 0.82)) * now(), arc(&since(), -0.05, 0.05, 0.08, 0.26))),
         ],
         whole: 1.0 - own(2) * 0.97,
         shift: [own(2) * -2.0 + now() * &far * 1.5, own(2) * 1.5 + now() * &far * 1.6, own(2) * -1.5],
-        close: mix!(1: 36.0 + &far * 26.0 + drift(90.0, 0.0) * 4.0, 12.0 + slow(0.0) * 12.0, 70.0, 10.0 + slow(0.0) * 13.0),
-        raise: mix!(1: 4.0 + &far * 17.0 + drift(80.0, 50.0) * 4.0, 16.0 + slow(-70.0) * 12.0, -50.0, -34.0),
-        fold: mix!(2: 2.0 + &far * 26.0, -14.0 - slow(40.0) * 10.0, 104.0, -4.0),
-        back: mix!(2: drift(70.0, 20.0) * 7.0, slow(50.0) * 10.0, 0.0, slow(50.0) * 14.0),
-        fan: each(move |p| mix!(3: own(1) * -0.45 + drift(80.0, p.f() * 80.0) * 0.2, 0.5 - slow(80.0 + p.f() * 40.0) * 0.3, -1.2, -0.4)),
-        bend: each(move |p| own(2) * 30.0 + mix!(3: drift(75.0, p.f() * 70.0) * 11.0, slow(110.0 + p.f() * 40.0) * 14.0, 2.0, slow(110.0 + p.f() * 40.0) * 24.0)),
+        close: mix!(1: 38.0 - &far * 26.0 + slow(0.0) * 6.0, 12.0 + slow(0.0) * 12.0, 70.0, 10.0 + slow(0.0) * 13.0),
+        raise: mix!(1: 2.0 + &far * 20.0 + slow(-70.0) * 5.0, 16.0 + slow(-70.0) * 12.0, -50.0, -34.0),
+        fold: mix!(2: 2.0 - &far * 16.0, -14.0 - slow(40.0) * 10.0, 104.0, -4.0),
+        back: mix!(2: 0.0, slow(50.0) * 10.0, 0.0, slow(50.0) * 14.0),
+        fan: each(move |p| mix!(3: own(1) * 0.5 - slow(80.0 + p.f() * 40.0) * 0.15, 0.5 - slow(80.0 + p.f() * 40.0) * 0.3, -1.2, -0.4)),
+        bend: each(move |p| own(2) * 30.0 + mix!(3: slow(110.0 + p.f() * 40.0) * 8.0, slow(110.0 + p.f() * 40.0) * 14.0, 2.0, slow(110.0 + p.f() * 40.0) * 24.0)),
         pitch: at(1, [4.0, 4.0, 10.0, 0.0]) + now() * drift(33.0, k * 60.0) * 4.0,
         bounce: 0.6,
-        ..calm(5.4)
+        ..calm(4.6)
     })
 }
 
-/// Dragón carmesí: dos golpes de ala y una amenaza, abierto y temblando.
+/// Dragón carmesí: solo aletea, a golpes: arriba despacio y abajo de una vez.
 pub fn crimson(_: f32) -> Dance {
-    let (flaps, threat) = (own(1), own(2));
-    let hard = |lag: f32| beat(5.6, lag);
     let air = |lag: f32| wave(1.0, lag, 20.0) * fly();
-    Flap { pace: 1.14, raise: 15.0, ..DRAKE }.on(Dance {
-        before: vec![(1, arc(&turn(), 0.0, 0.05, 0.32, 0.4)), (2, arc(&turn(), 0.42, 0.49, 0.85, 0.96))],
-        close: mix!(1: 44.0 + &flaps * hard(0.0) * 28.0 - &threat * 37.0, 6.0 + air(0.0) * 26.0, 38.0 + drift(90.0, 0.0) * 3.0, 14.0 + wave(1.4, 0.0, 0.0) * 12.0),
-        raise: mix!(1: 1.0 + &flaps * hard(-65.0) * 18.0 + &threat * 18.0, 18.0 + air(-65.0) * 18.0, -22.0 + drift(90.0, 40.0) * 3.0, -44.0) - kick(0) * 24.0 + kick(1) * 22.0,
-        fold: mix!(2: 4.0 - &flaps * hard(30.0) * 15.0 - &threat * 18.0, -14.0, 66.0, -6.0),
-        fan: each(move |p| mix!(3: own(2) * 0.65 - own(1) * hard(60.0 + p.f() * 25.0) * 0.45, 0.55, -0.95 + drift(80.0, p.f() * 60.0) * 0.1, -0.5) + kick(1) * 0.35),
-        bend: each(move |p| mix!(3: own(2) * buzz(2300.0, p.odd()) * 4.0 + own(1) * hard(70.0 + p.f() * 25.0) * 9.0, 0.0, 6.0, wave(1.0, 60.0 + p.f() * 30.0, 0.0) * 16.0)),
-        ..calm(4.8)
+    Flap { pace: 1.06, raise: 17.0, fold: 16.0, skew: 38.0, ..DRAKE }.on(Dance {
+        close: mix!(1: 0.0, 6.0 + air(0.0) * 26.0, 38.0 + drift(90.0, 0.0) * 3.0, 14.0 + wave(1.4, 0.0, 0.0) * 12.0),
+        raise: mix!(1: 0.0, 18.0 + air(-65.0) * 18.0, -22.0 + drift(90.0, 40.0) * 3.0, -44.0) - kick(0) * 24.0 + kick(1) * 22.0,
+        fold: mix!(2: 0.0, -14.0, 66.0, -6.0),
+        fan: each(move |p| mix!(3: 0.0, 0.55, -0.95 + drift(80.0, p.f() * 60.0) * 0.1, -0.5) + kick(1) * 0.35),
+        bend: each(move |p| mix!(3: 0.0, 0.0, 6.0, wave(1.0, 60.0 + p.f() * 30.0, 0.0) * 16.0)),
+        ..calm(0.0)
     })
 }
 
-/// Dragón de lava: coge aire, se encoge temblando y entra en erupción. También
-/// cada vez que saltas.
+/// Dragón de lava: sigue aleteando, y a ratos le gotea lava del borde.
 pub fn lava(_: f32) -> Dance {
-    let (tense, burst) = (own(1), own(2));
     let air = |lag: f32| wave(0.8, lag, 26.0) * fly();
-    let c = turn();
     Flap { pace: 0.8, fold: 16.0, curl: 14.0, ..DRAKE }.on(Dance {
-        before: vec![
-            (1, arc(&c, 0.04, 0.36, 0.4, 0.43)),
-            (2, max((rise(&c, 0.41, 0.45) - rise(&c, 0.58, 0.98)) * now(), arc(&since(), 0.0, 0.1, 0.35, 1.0))),
-        ],
-        close: mix!(1: 42.0 + &tense * 26.0, 24.0 + air(0.0) * 24.0, 70.0, 16.0 + wave(0.7, 0.0, 0.0) * 13.0) - &burst * 34.0,
-        raise: mix!(1: &tense * -13.0, 8.0 + air(-65.0) * 16.0, -46.0, -36.0) + &burst * 19.0,
-        fold: mix!(2: 3.0 + &tense * 30.0, -6.0, 96.0, 0.0) - &burst * 20.0,
-        fan: each(move |p| {
-            // Revienta de dentro hacia fuera.
-            let go = 0.41 + (2.0 - p.f()) * 0.018;
-            let mine = max((rise(&turn(), go, go + 0.03) - rise(&turn(), 0.6, 0.98)) * now(), arc(&since(), (2.0 - p.f()) * 0.05, 0.1 + (2.0 - p.f()) * 0.05, 0.35, 1.0));
-            mix!(3: own(1) * -0.6, 0.2, -1.1, -0.4) + mine * 0.7
-        }),
-        bend: each(move |p| (own(2) * 5.0 + own(1) * now() * 4.0) * buzz(2600.0, p.odd()) + at(3, [0.0, 2.0, 2.0, 10.0])),
-        whole: 1.0 + &burst * 0.08 - &tense * now() * 0.07,
+        close: mix!(1: 0.0, 24.0 + air(0.0) * 24.0, 70.0, 16.0 + wave(0.7, 0.0, 0.0) * 13.0) - kick(0) * 16.0,
+        raise: mix!(1: 0.0, 8.0 + air(-65.0) * 16.0, -46.0, -36.0) - kick(0) * 26.0 + kick(2) * 14.0,
+        fold: mix!(2: 0.0, -6.0, 96.0, 0.0),
+        fan: each(move |_| mix!(3: 0.0, 0.2, -1.1, -0.4) + kick(1) * 0.4),
+        bend: each(|_| at(3, [0.0, 2.0, 2.0, 10.0])),
         bounce: 1.25,
-        shake: 1.4,
-        ..calm(5.0)
+        ..along(5.0)
     })
 }
 
-/// Dragón de hielo: se congela. Se mueve a golpes secos, crujiendo, y al saltar
-/// se queda vibrando como un cristal.
+/// Dragón de hielo: se le va juntando nieve encima, le pesa, y se la sacude de golpe.
 pub fn frost(_: f32) -> Dance {
-    let (a, b, crack) = (own(1), own(2), own(3));
+    let (heavy, shake) = (own(1), own(2));
+    let c = turn();
     let air = |lag: f32| wave(0.9, lag, 24.0) * fly();
-    let ring = |from: f32| exp(since() * -4.5) * buzz(2900.0, from);
+    let hard = |lag: f32| buzz(1500.0, -lag);
     Flap { pace: 0.94, fan: 22.0, ..DRAKE }.on(Dance {
-        before: vec![
-            // Diez pasos: un quinto moviéndose, el resto helado.
-            (0, turn() * 10.0),
-            (4, (floor(own(0)) + smooth(clamp(rest(own(0), 1.0) * 6.0, 0.0, 1.0))) * 72.0),
-            (1, sin(own(4))),
-            (2, cos(own(4))),
-            (3, exp(rest(own(0), 1.0) * -8.0) * buzz(3000.0, 0.0) * now()),
-        ],
-        close: mix!(1: 36.0 + &a * 27.0, 10.0 + air(0.0) * 20.0, 78.0, 6.0 + wave(0.7, 0.0, 0.0) * 6.0) + &crack * 1.4 + ring(0.0) * 2.0,
-        raise: mix!(1: 2.0 + &b * 14.0, 16.0 + air(-65.0) * 14.0, -52.0, -40.0) - kick(0) * 20.0,
-        fold: mix!(2: &a * -16.0, -14.0, 108.0, -6.0) + &crack * 1.8,
-        fan: each(move |p| mix!(3: own(if p.i % 2 == 0 { 1 } else { 2 }) * -0.5, 0.6, -1.2, -0.5) + own(3) * 0.05),
-        bend: each(move |p| mix!(3: own(2) * 10.0, 4.0, 0.0, wave(0.7, 60.0 + p.f() * 30.0, 0.0) * 12.0) + own(3) * 2.5 + ring(p.odd()) * 7.0),
+        before: vec![(1, arc(&c, 0.0, 0.24, 0.3, 0.37)), (2, rise(&c, 0.29, 0.36) - rise(&c, 0.5, 0.8))],
+        close: mix!(1: 38.0 + &heavy * 9.0 - &shake * (13.0 - hard(0.0) * 11.0), 10.0 + air(0.0) * 20.0, 78.0, 6.0 + wave(0.7, 0.0, 0.0) * 6.0),
+        raise: mix!(1: &heavy * -13.0 + &shake * (7.0 + hard(-70.0) * 8.0), 16.0 + air(-65.0) * 14.0, -52.0, -40.0) - kick(0) * 20.0,
+        fold: mix!(2: &heavy * 9.0 - &shake * hard(30.0) * 7.0, -14.0, 108.0, -6.0),
+        fan: each(move |p| mix!(3: own(1) * -0.35 + own(2) * (0.35 - buzz(1500.0, -60.0 - p.f() * 25.0) * 0.22), 0.6, -1.2, -0.5)),
+        bend: each(move |p| mix!(3: own(1) * 6.0 + own(2) * buzz(1500.0, -80.0 - p.f() * 25.0) * 9.0, 4.0, 0.0, wave(0.7, 60.0 + p.f() * 30.0, 0.0) * 12.0)),
         bounce: 0.6,
-        shake: 0.7,
-        ..calm(5.0)
+        ..calm(3.8)
     })
 }
 
@@ -403,57 +365,44 @@ pub fn stellar(k: f32) -> Dance {
         fan: each(move |p| mix!(3: 0.2 + drift(48.0, p.f() * 120.0 + k * 30.0) * 0.45, 0.05, -0.8 + drift(35.0, p.f() * 90.0) * 0.12, 0.1 - own(1) * 0.5) + own(0) * 0.35),
         bend: each(move |p| mix!(3: drift(56.0, p.f() * 95.0 + k * 45.0) * 20.0, drift(41.0, p.f() * 95.0) * 12.0, 14.0, own(1) * 24.0)),
         bounce: 0.5,
-        shake: 0.6,
         ..calm(7.0)
     })
 }
 
-/// Demonio: las esconde en la espalda y las abre de golpe hacia arriba, dos veces.
+/// Demonio: solo aletea, recogiéndose y abriéndose hacia arriba.
 pub fn demon(_: f32) -> Dance {
-    let c = own(0);
     let air = |lag: f32| wave(1.2, lag, -20.0) * fly();
     FIEND.on(Dance {
-        before: vec![(0, rest(turn() * 1.999, 1.0))],
-        close: mix!(1: keys(&c, &[(0.0, 44.0), (0.2, 72.0), (0.32, 72.0), (0.42, 4.0), (0.7, 12.0), (1.0, 44.0)]), 12.0 + air(0.0) * 28.0, 72.0, 14.0 + wave(1.2, 0.0, 0.0) * 14.0) - kick(0) * 12.0,
-        raise: mix!(1: keys(&c, &[(0.0, 0.0), (0.2, -20.0), (0.32, -20.0), (0.42, 30.0), (0.7, 20.0), (1.0, 0.0)]), 18.0 + air(-65.0) * 20.0, -54.0, -38.0) + kick(0) * 16.0 - kick(2) * 20.0,
-        fold: mix!(2: keys(&c, &[(0.0, 0.0), (0.2, 58.0), (0.33, 58.0), (0.45, -16.0), (0.72, -8.0), (1.0, 0.0)]), -14.0, 112.0, -4.0),
-        fan: each(move |p| {
-            let late = p.f() * 0.03;
-            mix!(3: keys(&own(0), &[(0.0, 0.0), (0.2, -1.0), (0.34 + late, -1.0), (0.44 + late, 0.75), (0.74, 0.35), (1.0, 0.0)]), 0.6, -1.4, -0.5)
-        }),
-        bend: each(move |p| mix!(3: keys(&own(0), &[(0.0, 0.0), (0.2, 14.0), (0.44, -10.0), (1.0, 0.0)]) + buzz(2100.0, p.odd()) * arc(&own(0), 0.42, 0.46, 0.55, 0.7) * 4.0, air(60.0) * 8.0, 6.0, wave(1.0, 60.0 + p.f() * 30.0, 0.0) * 14.0)),
-        whole: 1.0 - now() * arc(&c, 0.02, 0.2, 0.33, 0.42) * 0.34 + now() * arc(&c, 0.36, 0.44, 0.6, 0.95) * 0.07,
-        shake: 1.2,
-        ..calm(5.4)
+        close: mix!(1: 0.0, 12.0 + air(0.0) * 28.0, 72.0, 14.0 + wave(1.2, 0.0, 0.0) * 14.0) - kick(0) * 12.0,
+        raise: mix!(1: 0.0, 18.0 + air(-65.0) * 20.0, -54.0, -38.0) + kick(0) * 16.0 - kick(2) * 20.0,
+        fold: mix!(2: 0.0, -14.0, 112.0, -4.0),
+        fan: each(move |_| at(3, [0.0, 0.6, -1.4, -0.5])),
+        bend: each(move |p| mix!(3: 0.0, air(60.0) * 8.0, 6.0, wave(1.0, 60.0 + p.f() * 30.0, 0.0) * 14.0)),
+        ..calm(0.0)
     })
 }
 
-/// Vampiro: revolotea como un murciélago, se envuelve en ellas y las abre de
-/// repente. Al agacharte se tapa entero.
+/// Vampiro: se envuelve en ellas como en una capa, espera y las abre despacio. Al agacharte
+/// se tapa entero.
 pub fn vampire(_: f32) -> Dance {
-    let (bat, wrap, wide) = (own(1), own(2), own(3));
-    let quick = |lag: f32| buzz(830.0, -lag);
+    let wrap = own(2);
     let c = turn();
-    Flap { pace: 1.4, close: 15.0, raise: 10.0, ..FIEND }.on(Dance {
-        before: vec![
-            (1, max((1.0 - rise(&c, 0.26, 0.34)) * now(), var("wc1"))),
-            (2, max(arc(&c, 0.3, 0.42, 0.68, 0.71) * now(), var("wd1"))),
-            (3, arc(&c, 0.68, 0.72, 0.84, 0.98) * now()),
-        ],
-        close: at(1, [40.0, 20.0, 42.0, 12.0]) + var("we1") * wave(1.0, 0.0, 0.0) * 12.0 + &bat * quick(0.0) * 18.0 - &wrap * 32.0 - &wide * 34.0,
-        raise: at(1, [2.0, 12.0, -6.0, -40.0]) + &bat * quick(-70.0) * 14.0 - &wrap * 4.0 + &wide * 16.0 - kick(0) * 20.0,
+    let air = |lag: f32| wave(1.3, lag, 0.0) * fly();
+    Flap { pace: 1.2, close: 16.0, raise: 11.0, ..FIEND }.on(Dance {
+        before: vec![(2, max(arc(&c, 0.02, 0.24, 0.66, 0.98) * now(), var("wd1")))],
+        close: at(1, [40.0, 18.0, 42.0, 12.0]) + var("wc1") * air(0.0) * 20.0 + var("we1") * wave(1.0, 0.0, 0.0) * 12.0 - &wrap * 32.0,
+        raise: at(1, [2.0, 12.0, -6.0, -40.0]) + var("wc1") * air(-65.0) * 16.0 - &wrap * 4.0 - kick(0) * 20.0,
         // Los codos van hacia delante: la capa del vampiro.
-        back: &wrap * -84.0 + &bat * quick(30.0) * 7.0,
-        fold: at(2, [4.0, -6.0, 6.0, -2.0]) - &bat * quick(30.0) * 10.0 - &wide * 18.0 - &wrap * 4.0,
-        fan: each(move |p| at(3, [0.0, 0.35, -0.1, -0.5]) - own(1) * buzz(830.0, -60.0 - p.f() * 22.0) * 0.28 + own(3) * 0.65 - own(2) * 0.25),
-        bend: each(move |p| own(1) * buzz(830.0, -85.0 - p.f() * 22.0) * 10.0 - own(2) * (26.0 - p.f() * 8.0) + var("we3") * wave(1.0, 60.0 + p.f() * 30.0, 0.0) * 14.0),
-        shake: 1.3,
-        ..calm(5.8)
+        back: &wrap * -84.0,
+        fold: at(2, [4.0, -8.0, 6.0, -2.0]) - &wrap * 4.0,
+        fan: each(move |_| at(3, [0.0, 0.35, -0.1, -0.5]) - own(2) * 0.25),
+        bend: each(move |p| own(2) * -(26.0 - p.f() * 8.0) + var("we3") * wave(1.0, 60.0 + p.f() * 30.0, 0.0) * 14.0),
+        ..calm(5.6)
     })
 }
 
-/// Huesos: una marioneta. Se desploma, la levantan de los hilos, coloca los dedos
-/// uno a uno con un chasquido y castañetea; al saltar se desmonta.
+/// Huesos: una marioneta. Se desploma, la levantan de los hilos y coloca los dedos uno a
+/// uno con un chasquido; al saltar se desmonta.
 pub fn bones(_: f32) -> Dance {
     let up = own(1);
     // Llega, se pasa y se asienta.
@@ -466,36 +415,32 @@ pub fn bones(_: f32) -> Dance {
         before: vec![
             // 0 desplomada, con dos rebotes, y 1 colgando de los hilos.
             (1, 1.0 - rise(&c, 0.0, 0.08) + arc(&c, 0.08, 0.1, 0.1, 0.13) * 0.22 + arc(&c, 0.13, 0.145, 0.145, 0.165) * 0.08 + rise(&c, 0.24, 0.34)),
-            (2, arc(&c, 0.7, 0.72, 0.84, 0.88) * now() + var("wb1") * abs(step(0.0)) * 0.6 + thump(0) * 0.8),
         ],
         close: mix!(1: 52.0 - &up * 14.0, 26.0 + wave(1.0, 0.0, 0.0) * fly() * 24.0, 48.0, 14.0 + wave(1.0, 0.0, 0.0) * 13.0),
         raise: mix!(1: -34.0 + &up * 40.0, 14.0, -64.0, -38.0) - kick(0) * 22.0,
         fold: mix!(2: 26.0 - &up * 26.0, -8.0 - wave(1.0, 40.0, 0.0) * fly() * 10.0, 38.0, -2.0),
         fan: each(move |p| mix!(3: rise(&turn(), 0.0, 0.06) * -0.65 + click(0.36 + p.f() * 0.09) * 0.95 - rise(&turn(), 0.9, 1.0) * 0.3, 0.35, -0.9, -0.4)),
-        bend: each(move |p| own(2) * buzz(3300.0, p.odd()) * 7.0 + mix!(3: 0.0, wave(1.0, p.f() * 60.0, 0.0) * 8.0, 10.0, wave(1.0, 50.0 + p.f() * 40.0, 0.0) * 15.0)),
+        bend: each(move |p| mix!(3: 0.0, wave(1.0, p.f() * 60.0, 0.0) * 8.0, 10.0, wave(1.0, 50.0 + p.f() * 40.0, 0.0) * 15.0)),
         // En el aire los huesos se sueltan, y al caer encajan de golpe.
         out: each(move |p| mix!(3: 0.0, 2.6 + drift(130.0, p.odd()) * 0.8, 0.0, 0.0) + thump(p.i) * 1.4),
         depth: each(move |p| var("wc3") * drift(110.0, p.odd()) * 1.4),
         bounce: 1.3,
-        shake: 1.7,
-        ..calm(6.0)
+        ..calm(5.6)
     })
 }
 
 // --- plumas ---
 
-/// Ángel: las abre del todo, sereno, y una ola recorre las plumas de punta a punta.
+/// Ángel: solo aletea, sereno, y la ola pasa de una pluma a otra.
 pub fn angel(_: f32) -> Dance {
     let air = |lag: f32| wave(0.66, lag, 12.0) * fly();
-    let proud = own(1);
-    Flap { pace: 0.66, fan: 18.0, ..PLUME }.on(Dance {
-        before: vec![(1, arc(&turn(), 0.02, 0.24, 0.78, 1.0))],
-        close: mix!(1: 38.0 - &proud * 29.0, 12.0 + air(0.0) * 24.0, 64.0, 9.0 + wave(0.66, 0.0, 12.0) * 9.0),
-        raise: mix!(1: &proud * 13.0, 13.0 + air(-65.0) * 16.0, -66.0, -62.0) - kick(0) * 30.0 + kick(2) * 14.0,
-        fold: mix!(2: &proud * -11.0, -10.0, 46.0, -6.0),
-        fan: each(move |p| mix!(3: own(1) * (0.62 + sin(turn() * 1080.0 - (1.0 - p.t()) * 200.0) * 0.16), 0.42 - air(90.0) * 0.3, 0.0, 0.0) + kick(1) * 0.25),
-        bend: each(move |p| mix!(3: own(1) * sin(turn() * 1080.0 - 40.0 - (1.0 - p.t()) * 200.0) * 13.0, var("f") * -0.9, 0.0, 6.0)),
-        ..plumed(5.6)
+    Flap { pace: 0.62, close: 19.0, raise: 9.0, fan: 18.0, curl: 11.0, ..PLUME }.on(Dance {
+        close: mix!(1: 0.0, 12.0 + air(0.0) * 24.0, 64.0, 9.0 + wave(0.66, 0.0, 12.0) * 9.0),
+        raise: mix!(1: 0.0, 13.0 + air(-65.0) * 16.0, -66.0, -62.0) - kick(0) * 30.0 + kick(2) * 14.0,
+        fold: mix!(2: 0.0, -10.0, 46.0, -6.0),
+        fan: each(move |_| mix!(3: 0.0, 0.42 - air(90.0) * 0.3, 0.0, 0.0) + kick(1) * 0.25),
+        bend: each(move |_| mix!(3: 0.0, var("f") * -0.9, 0.0, 6.0)),
+        ..plumed(0.0)
     })
 }
 
@@ -576,52 +521,31 @@ pub fn gold(_: f32) -> Dance {
     })
 }
 
-/// Ángel caído: le pesan. Las dos se cierran sobre él, tiemblan, y las abre de un
-/// tirón con las plumas erizadas. Siempre a la par.
+/// Ángel caído: sigue aleteando, pero a ratos se le caen plumas.
 pub fn fallen(_: f32) -> Dance {
-    let (grief, wrath) = (own(1), own(2));
     let air = |lag: f32| wave(1.0, lag, 12.0) * fly();
-    let c = turn();
-    Flap { pace: 0.86, close: 19.0, ..PLUME }.on(Dance {
-        before: vec![(1, arc(&c, 0.0, 0.28, 0.46, 0.5)), (2, rise(&c, 0.47, 0.52) - rise(&c, 0.8, 1.0))],
-        close: mix!(1: 38.0 + &grief * 14.0 - &wrath * 32.0, 14.0 + air(0.0) * 28.0, 64.0, 10.0 + wave(1.0, 0.0, 0.0) * 14.0),
-        raise: mix!(1: &grief * -15.0 + &wrath * 17.0, 14.0 + air(-65.0) * 18.0, -62.0, -60.0) - kick(0) * 34.0,
-        fold: mix!(2: &grief * 22.0 - &wrath * 14.0 + &grief * buzz(1900.0, 0.0) * 1.5, -10.0, 46.0, -6.0),
-        back: now() * &grief * -26.0,
-        fan: each(move |p| {
-            // Al abrirlas se erizan: una sí y otra no.
-            let way = if p.i % 2 == 0 { 0.78 } else { 0.3 };
-            mix!(3: own(1) * -0.35 + own(2) * (way + buzz(2100.0, p.odd()) * 0.06), 0.45, 0.0, 0.0) + kick(1) * 0.25
-        }),
-        bend: each(move |p| mix!(3: own(1) * (buzz(2300.0, p.odd()) * 3.0 - 8.0) - own(2) * 6.0, var("f") * -0.8, 0.0, 6.0)),
-        shake: 1.4,
-        ..plumed(5.2)
+    Flap { pace: 0.8, close: 19.0, ..PLUME }.on(Dance {
+        close: mix!(1: 0.0, 14.0 + air(0.0) * 28.0, 64.0, 10.0 + wave(1.0, 0.0, 0.0) * 14.0),
+        raise: mix!(1: 0.0, 14.0 + air(-65.0) * 18.0, -62.0, -60.0) - kick(0) * 34.0,
+        fold: mix!(2: 0.0, -10.0, 46.0, -6.0),
+        fan: each(move |_| at(3, [0.0, 0.45, 0.0, 0.0]) + kick(1) * 0.25),
+        bend: each(move |_| mix!(3: 0.0, var("f") * -0.8, 0.0, 6.0)),
+        shut: each(|_| at(3, [0.0, 0.0, 0.9, 0.8])),
+        ..along(5.2)
     })
 }
 
-/// Cuervo: inquieto. Da tirones, se recoloca una y otra y da dos aletazos.
-pub fn raven(k: f32) -> Dance {
-    let (flick, flaps) = (own(1), own(2));
-    let side = if k > 0.0 { 0.3 } else { 0.42 };
-    let mine = if k > 0.0 { 3 } else { 4 };
-    let pull = own(mine);
-    let c = turn();
-    let hard = |lag: f32| beat(10.0, lag);
+/// Cuervo: solo aletea, corto y deprisa, con las plumas medio recogidas.
+pub fn raven(_: f32) -> Dance {
     let air = |lag: f32| wave(2.4, lag, 14.0);
-    Flap { pace: 1.12, close: 18.0, ..PLUME }.on(Dance {
-        before: vec![
-            (1, arc(&c, 0.05, 0.075, 0.085, 0.13) + arc(&c, 0.16, 0.185, 0.195, 0.24) * 0.7),
-            (2, arc(&c, 0.62, 0.66, 0.92, 0.99)),
-            (mine, arc(&c, side, side + 0.04, side + 0.07, side + 0.13)),
-        ],
-        close: mix!(1: 58.0 - &flick * 24.0 - &pull * 18.0 - &flaps * (22.0 - hard(0.0) * 24.0), 18.0 + air(0.0) * 20.0, 74.0, 10.0 + wave(1.8, 0.0, 0.0) * 9.0),
-        raise: mix!(1: &flick * 22.0 + &pull * 28.0 + &flaps * (6.0 + hard(-65.0) * 18.0) - 6.0, 12.0 + air(-65.0) * 16.0, -70.0, -66.0) - kick(0) * 18.0,
-        fold: mix!(2: 24.0 - &flick * 16.0 - &pull * 12.0 - &flaps * 24.0, -6.0 - air(30.0) * 10.0, 56.0, -6.0),
-        fan: each(move |p| mix!(3: own(1) * 0.2 + own(2) * (0.2 - beat(10.0, 60.0) * 0.35), 0.35 - air(70.0 + (1.0 - p.t()) * 40.0) * 0.3, 0.0, 0.0)),
-        shut: each(move |_| mix!(3: 0.62 - own(1) * 0.3 - own(2) * 0.6, 0.0, 0.95, 0.88)),
-        bend: each(move |p| mix!(3: (own(1) + own(mine)) * buzz(1700.0, p.odd()) * 6.0, air(90.0) * 9.0, 0.0, 4.0)),
-        shake: 1.5,
-        ..plumed(4.6)
+    Flap { pace: 1.3, close: 18.0, raise: 10.0, rest: 42.0, lag: 34.0, ..PLUME }.on(Dance {
+        close: mix!(1: 0.0, 18.0 + air(0.0) * 20.0, 74.0, 10.0 + wave(1.8, 0.0, 0.0) * 9.0),
+        raise: mix!(1: 0.0, 12.0 + air(-65.0) * 16.0, -70.0, -66.0) - kick(0) * 18.0,
+        fold: mix!(2: 0.0, -6.0 - air(30.0) * 10.0, 56.0, -6.0),
+        fan: each(move |p| mix!(3: 0.0, 0.35 - air(70.0 + (1.0 - p.t()) * 40.0) * 0.3, 0.0, 0.0)),
+        shut: each(|_| at(3, [0.0, 0.0, 0.95, 0.88]) + var("wn3") * 0.2),
+        bend: each(move |_| mix!(3: 0.0, air(90.0) * 9.0, 0.0, 4.0)),
+        ..plumed(0.0)
     })
 }
 
@@ -641,7 +565,6 @@ pub fn death(k: f32) -> Dance {
         bend: each(move |p| buzz(150.0, k * 20.0 - p.f() * 52.0) * at(3, [30.0, 17.0, 6.0, 14.0]) + at(3, [0.0, 0.0, -10.0, 8.0]) - own(0) * 12.0),
         twist: each(move |p| now() * own(1) * drift(95.0, p.odd()) * 26.0),
         bounce: 0.8,
-        shake: 0.8,
         ..plumed(6.2)
     })
 }
@@ -697,39 +620,17 @@ pub fn eagle(k: f32) -> Dance {
     })
 }
 
-/// Tormenta: la recorren descargas que erizan las plumas de dentro afuera;
-/// agachado acumula y tiembla cada vez más.
-pub fn storm(k: f32) -> Dance {
-    // Las descargas no caen a la vez en las dos alas.
-    let s = if k > 0.0 { 0 } else { 5 };
-    let charge = own(s + 2);
-    // Entra de golpe cuando le llega, y se apaga.
-    let jolt = move |late: f32| {
-        let one = |i: usize, force: M| pick(below(own(i), late), 0.0, exp((own(i) - late) * -6.5) * force);
-        one(s, now()) + one(s + 1, M::N(0.8))
-    };
+/// Tormenta: sigue aleteando, y a ratos la recorren rayos de pluma en pluma.
+pub fn storm(_: f32) -> Dance {
     let air = |lag: f32| wave(1.0, lag, 12.0) * fly();
     Flap { pace: 0.98, close: 18.0, ..PLUME }.on(Dance {
-        before: vec![
-            // Cuatro seguidas en lo suyo, y una al saltar.
-            (s, rest(max(var("st"), 0.0) + 0.02 - k * 0.09 + 0.09, 1.05)),
-            (s + 1, since()),
-            // Lo que lleva acumulado agachado.
-            (s + 2, min((own(s + 2) + var("dt") * 0.5) * var("wd1"), 1.0)),
-        ],
-        close: mix!(1: 40.0, 14.0 + air(0.0) * 24.0, 66.0, 10.0 + wave(1.2, 0.0, 0.0) * 8.0) - jolt(0.0) * 16.0 + &charge * buzz(2900.0, 0.0) * 2.0,
-        raise: mix!(1: 0.0, 14.0 + air(-65.0) * 16.0, -62.0, -62.0) + jolt(0.0) * 13.0 - kick(0) * 18.0 + &charge * buzz(2500.0, 90.0) * 2.0,
-        fold: mix!(2: 2.0, -10.0, 46.0, -6.0) - jolt(0.03) * 13.0,
-        fan: each(move |p| {
-            let me = jolt(0.04 + (1.0 - p.t()) * 0.16);
-            // Alternas: una se eriza hacia arriba y la siguiente hacia abajo.
-            let way = if p.i % 2 == 0 { 0.85 } else { -0.38 };
-            mix!(3: 0.0, 0.35, 0.0, 0.0) + &me * way + (&me + own(s + 2) * 0.7) * buzz(3400.0, p.odd()) * 0.13
-        }),
-        bend: each(move |p| buzz(2700.0, p.odd()) * (jolt(0.04 + (1.0 - p.t()) * 0.16) * 5.0 + own(s + 2) * 4.0) + mix!(3: 0.0, var("f") * -0.5, 0.0, 6.0)),
-        shake: 2.0,
-        whole: 1.0 + jolt(0.0) * 0.06,
-        ..plumed(4.2)
+        close: mix!(1: 0.0, 14.0 + air(0.0) * 24.0, 66.0, 10.0 + wave(1.2, 0.0, 0.0) * 8.0),
+        raise: mix!(1: 0.0, 14.0 + air(-65.0) * 16.0, -62.0, -62.0) - kick(0) * 18.0,
+        fold: at(2, [0.0, -10.0, 46.0, -6.0]),
+        fan: each(|_| at(3, [0.0, 0.35, 0.0, 0.0]) + kick(1) * 0.3),
+        bend: each(|_| mix!(3: 0.0, var("f") * -0.5, 0.0, 6.0)),
+        shut: each(|_| at(3, [0.0, 0.0, 0.9, 0.8])),
+        ..along(4.2)
     })
 }
 
@@ -785,49 +686,49 @@ pub fn amethyst(k: f32) -> Dance {
     })
 }
 
-/// Tierra viva: placas que tiemblan, se separan de golpe y vuelven a chocar. Son
-/// piedra: al saltar se quedan abajo, y al caer se amontonan.
+/// Tierra viva: los cristales se recogen dentro de la piedra y vuelven a brotar uno a uno.
+/// Son piedra: al saltar se quedan abajo, y al caer se amontonan.
 pub fn earth(_: f32) -> Dance {
-    let (quake, apart) = (own(1), own(2));
+    let hidden = own(1);
     let c = turn();
     Flap { pace: 0.8, skew: -26.0, fan: 16.0, ..FLOAT }.on(Dance {
-        before: vec![
-            (1, arc(&c, 0.02, 0.26, 0.28, 0.32) * now() + arc(&c, 0.74, 0.76, 0.77, 0.94) * now() + var("wb1") * abs(step(0.0)) * 0.3 + thump(0)),
-            // Se separan de golpe, aguantan y encajan con un porrazo.
-            (2, (rise(&c, 0.3, 0.35) - rise(&c, 0.7, 0.75)) * now()),
-        ],
-        close: at(1, [36.0, 26.0, 70.0, 8.0]) - &apart * 14.0,
-        raise: at(1, [0.0, 6.0, -44.0, -50.0]) + &quake * buzz(2600.0, 0.0) * 1.8,
-        out: each(move |p| own(2) * (4.2 + (p.i % 2) as f32 * 1.8) + own(1) * buzz(2900.0, p.odd()) * 0.4 + at(3, [0.2, 1.4, -0.8, 0.0]) + thump(p.i % 3) * -1.2),
+        before: vec![(1, arc(&c, 0.0, 0.18, 0.62, 0.9) * now())],
+        close: at(1, [36.0, 26.0, 70.0, 8.0]) - &hidden * 10.0,
+        raise: at(1, [0.0, 6.0, -44.0, -50.0]) + &hidden * 5.0,
+        out: each(move |p| at(3, [0.0, 1.4, -0.8, 0.0]) + thump(p.i % 3) * -1.2),
         // Pesan: se retrasan al subir y te alcanzan al bajar.
-        lift: each(move |p| kick(p.i % 4) * -4.5 + own(2) * drift(90.0, p.odd()) * 1.6 + var("wc3") * var("f") * 0.28),
-        depth: each(move |p| var("wd3") * (p.f() * 0.5) + own(2) * ((p.i % 2) as f32 * 1.4)),
-        fan: each(move |p| own(2) * 0.36 + at(3, [0.0, 0.2, 0.0, 0.0]) + own(1) * buzz(2300.0, p.odd()) * 0.05),
+        lift: each(move |p| kick(p.i % 4) * -4.5 + var("wc3") * var("f") * 0.28),
+        depth: each(move |p| var("wd3") * (p.f() * 0.5)),
+        fan: each(|_| at(3, [0.0, 0.2, 0.0, 0.0])),
         shut: each(|_| at(3, [0.0, 0.0, 0.0, 0.7])),
         // Agachado levanta un muro a tu espalda.
         swing: each(move |p| at(3, [0.0, 0.0, 18.0 + p.f() * 17.0, 0.0])),
-        twist: each(move |p| own(2) * if p.i % 2 == 0 { 45.0 } else { -45.0 }),
+        size: each(move |p| {
+            // El de fuera, el último; al salir se pasa un poco y se asienta.
+            let from = 0.28 + (1.0 - p.t()) * 0.4;
+            let t = max(turn() - from, 0.0) * 5.0;
+            let grows = 1.0 - exp(&t * -6.0) * cos(&t * 620.0);
+            1.0 - now() * (rise(&turn(), (1.0 - p.t()) * 0.06, 0.12 + (1.0 - p.t()) * 0.06) * (1.0 - grows)) * 0.94
+        }),
         bounce: 1.3,
-        shake: 1.2,
         ..calm(4.6)
     })
 }
 
-/// Cuchillas: una navaja. Se cierran todas a la vez, se despliegan una a una con
-/// un chasquido y se cruzan como tijeras; agachado quedan envainadas.
+/// Cuchillas: una navaja. Se cierran todas a la vez y se despliegan una a una con un
+/// chasquido; agachado quedan envainadas.
 pub fn knives(_: f32) -> Dance {
-    let (cut, shut) = (own(1), own(2));
+    let shut = own(2);
     let c = turn();
     Flap { pace: 0.84, rest: 36.0, close: 19.0, raise: 6.0, fold: 6.0, fan: 30.0, curl: 4.0, lag: 30.0, skew: 30.0, ..DRAKE }.on(Dance {
-        before: vec![(1, arc(&c, 0.7, 0.73, 0.88, 0.92) * sin((&c - 0.7) * 6200.0)), (2, arc(&c, 0.0, 0.05, 0.11, 0.2))],
-        close: mix!(1: 38.0 - &cut * 4.0 + &shut * 14.0, 14.0 + wave(1.0, 0.0, 0.0) * fly() * 20.0, 70.0, 8.0 + wave(1.0, 0.0, 0.0) * 6.0) - hit() * 26.0,
+        before: vec![(2, arc(&c, 0.0, 0.06, 0.14, 0.24))],
+        close: mix!(1: 38.0 + &shut * 14.0, 14.0 + wave(1.0, 0.0, 0.0) * fly() * 20.0, 70.0, 8.0 + wave(1.0, 0.0, 0.0) * 6.0) - hit() * 26.0,
         raise: mix!(1: 2.0 - &shut * 9.0, 14.0, -56.0, -58.0) - kick(0) * 14.0,
-        fold: mix!(2: &shut * 12.0 + &cut * 5.0, -8.0, 66.0, -10.0),
-        fan: each(move |p| now() * own(1) * if p.i % 2 == 0 { 0.34 } else { -0.34 }),
+        fold: mix!(2: &shut * 12.0, -8.0, 66.0, -10.0),
         shut: each(move |p| {
             // El chasquido: se pasa un poco y se queda clavada.
             let click = |t: M| 1.0 - exp(&t * -11.0) * cos(&t * 1000.0);
-            let open = click(max(turn() - 0.13 - p.f() * 0.08, 0.0) * 5.4);
+            let open = click(max(turn() - 0.18 - p.f() * 0.11, 0.0) * 4.6);
             mix!(3: rise(&turn(), 0.0, 0.05) * (1.0 - open), 1.0 - click(max(since() - p.f() * 0.045, 0.0)) * 1.06, 1.0, 0.85)
         }),
         // Cerradas, asoman una detrás de otra.
@@ -835,8 +736,7 @@ pub fn knives(_: f32) -> Dance {
         bend: each(move |p| var("we3") * wave(1.0, p.f() * 40.0, 0.0) * 5.0),
         out: each(move |p| hit() * (3.5 - p.f() * 0.4) + kick(p.i % 4) * 0.8),
         bounce: 0.8,
-        shake: 0.7,
-        ..calm(5.4)
+        ..calm(4.6)
     })
 }
 
@@ -867,29 +767,25 @@ pub fn swords(k: f32) -> Dance {
         fan: each(|_| at(3, [0.0, 0.25, 0.0, 0.0])),
         shut: each(|_| at(3, [0.0, 0.0, 0.8, 0.8])),
         bounce: 0.7,
-        shake: 0.7,
         ..calm(6.6)
     })
 }
 
-/// Rayo: se apaga, cae uno enorme y se queda chisporroteando, dos veces; al
-/// agacharte se encierra en una bola.
+/// Rayo: se apaga y cae uno enorme, dos veces; al agacharte se encierra en una bola.
 pub fn bolt(k: f32) -> Dance {
     let s = if k > 0.0 { 0 } else { 5 };
-    let (strike, dark, at_random) = (own(s + 1), own(s + 2), own(s + 3));
-    let jump = |much: f32, from: f32| sin(&at_random * from) * much;
+    let (strike, dark) = (own(s + 1), own(s + 2));
     let air = |lag: f32| wave(1.2, lag, 0.0) * fly();
     Flap { pace: 1.1, rest: 35.0, close: 20.0, raise: 10.0, ..FLOAT }.on(Dance {
         before: vec![
             (s, rest(turn() * 1.999, 1.0)),
             (s + 2, arc(&own(s), 0.02, 0.26, 0.3, 0.33) * now()),
             (s + 1, max(pick(below(own(s), 0.31), 0.0, exp((own(s) - 0.31) * -7.0)) * now(), exp(since() * -4.5))),
-            (s + 3, floor(life() * 13.0) + k),
         ],
         whole: 1.0 + &strike * 0.34 - &dark * 0.66 - at(1, [0.0, 0.0, 0.55, 0.3]),
-        close: mix!(1: 38.0, 16.0 + air(0.0) * 22.0, 56.0, 12.0) + jump(6.0, 151.0) - &strike * 18.0 + &dark * 14.0,
-        raise: mix!(1: 0.0, 12.0 + air(-65.0) * 18.0, 2.0, -46.0) + jump(4.0, 97.0) + &strike * 13.0 - kick(0) * 30.0,
-        size: each(move |p| 1.0 + var("z") * 0.1 + sin(own(s + 3) * 47.0 + p.f() * 120.0) * 0.05),
+        close: mix!(1: 38.0, 16.0 + air(0.0) * 22.0, 56.0, 12.0) - &strike * 18.0 + &dark * 14.0,
+        raise: mix!(1: 0.0, 12.0 + air(-65.0) * 18.0, 2.0, -46.0) + &strike * 13.0 - kick(0) * 30.0,
+        size: each(move |p| 1.0 + var("v") * 0.06 + drift(300.0, p.f() * 120.0) * 0.04),
         bounce: 0.7,
         ..calm(4.4)
     })
@@ -897,19 +793,17 @@ pub fn bolt(k: f32) -> Dance {
 
 /// Matrix: el código se borra a trozos y vuelve a caer en cascada, panel a panel,
 /// que luego se ladean como persianas; agachado se apilan.
-pub fn matrix(k: f32) -> Dance {
+pub fn matrix(_: f32) -> Dance {
     let shown = |p: Piece| {
         let (a, b) = (p.f() * 0.02, 0.24 + p.f() * 0.055);
         1.0 - (rise(&turn(), a, a + 0.04) - rise(&turn(), b, b + 0.05)) * now()
     };
-    let glitch = own(2);
     Flap { pace: 0.8, rest: 36.0, close: 16.0, raise: 8.0, fold: 9.0, fan: 26.0, curl: 7.0, lag: 40.0, skew: 0.0, ..DRAKE }.on(Dance {
         before: vec![
             // Interferencias: a saltos, doce por segundo, y solo a ratos.
             (1, floor(life() * 12.0)),
-            (2, pick(below(0.55, sin(own(1) * 37.0)), 1.0, 0.0) * now() + pick(below(since(), 0.34), 1.0, 0.0)),
+            (2, pick(below(0.72, sin(own(1) * 37.0)), 1.0, 0.0) * now() + pick(below(since(), 0.34), 1.0, 0.0)),
         ],
-        shift: [&glitch * sin(own(1) * 113.0 + k * 50.0) * 0.9, &glitch * sin(own(1) * 71.0) * 0.6, M::N(0.0)],
         close: mix!(1: 36.0, 12.0 + wave(0.9, 0.0, 0.0) * fly() * 22.0, 70.0, 8.0 + wave(0.9, 0.0, 0.0) * 6.0),
         raise: at(1, [2.0, 14.0, -52.0, -58.0]) - kick(0) * 12.0,
         fold: at(2, [0.0, -8.0, 56.0, -8.0]),
@@ -922,7 +816,6 @@ pub fn matrix(k: f32) -> Dance {
         // Persianas: giran sobre sí mismas, una detrás de otra.
         twist: each(move |p| rise(&turn(), 0.62 + p.f() * 0.025, 0.76 + p.f() * 0.025) * now() * 360.0 + var("we3") * wave(1.0, p.f() * 45.0, 0.0) * 18.0),
         bounce: 0.6,
-        shake: 0.7,
         ..calm(6.0)
     })
 }

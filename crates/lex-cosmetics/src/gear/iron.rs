@@ -1,6 +1,20 @@
-//! Hierros: cinturón, cadenas y hombreras.
+//! Hierros: cinturón, cadenas y hombreras. Se eligen con lo del torso y van con su reloj,
+//! para poder llevar a la vez algo a la espalda.
 
 use super::*;
+use crate::torso::armored;
+
+const C: Clock = TORSO;
+
+fn base(id: &str, lasts: f32) -> Model {
+    let mut m = Model::new();
+    m.before = C.each_frame(id, lasts);
+    m.bone("lexCuerpo", "body", [0.0, 24.0, 0.0]);
+    m
+}
+fn own(i: usize) -> M {
+    C.own(i)
+}
 
 const IRON: Ramp = Ramp([0x101217, 0x1E222B, 0x323846, 0x4E576A, 0x7A869D, 0xBCC7DA]);
 const BLOOD: Ramp = Ramp([0x3A0608, 0x5E0B10, 0x8C1218, 0xBC2024, 0xE4463C, 0xFF9A84]);
@@ -175,7 +189,7 @@ pub fn chains() -> Model {
     m
 }
 
-/// Hombreras de placas con pinchos. A ratos los esconden y los sacan de golpe,
+/// Hombreras de placas finas con pinchos, ceñidas al hombro. A ratos los esconden y los sacan de golpe,
 /// más largos y con la punta encendida.
 pub fn pauldrons() -> Model {
     let mut m = base("body-spikes", 5.0);
@@ -201,28 +215,30 @@ pub fn pauldrons() -> Model {
         let me = format!("lexHombro{side}");
         let b = m.bone(&me, arm, [k * 5.0, 24.0, 0.0]);
         let shake = own(3) * buzz(2700.0, k * 50.0) * 3.0;
-        b.rotates("", "", (sin(life() * 62.0 + k * 30.0) * 0.8 + thump(0) * -5.0 + kick(0) * 5.0 + hit() * 6.0 + own(1) * 5.0) * -k + shake).moves("", thump(0) * -0.3 + kick(1) * 0.35, "");
-        // Tres placas montadas, de arriba abajo.
-        b.cube([x(5.2, 4.2), 25.6, -2.9], [4.2, 1.1, 5.8], &plate(0.5, 3)).cube([x(4.9, 5.1), 24.0, -3.5], [5.1, 1.9, 7.0], &plate(0.44, 5));
-        let low = m.bone(&format!("lexPlaca{side}"), &me, [k * 9.0, 24.2, 0.0]);
+        b.rotates("", "", (sin(life() * 62.0 + k * 30.0) * 0.8 + thump(0) * -5.0 + kick(0) * 5.0 + hit() * 6.0 + own(1) * 5.0) * -k + shake).moves("", thump(0) * -0.3 + kick(1) * 0.35 + armored() * 0.95, "");
+        // Con peto suben y se ensanchan para ir por encima; con brazos finos, se estrechan.
+        b.motion.scale = [((1.0 + armored() * 0.2) * (1.0 - raw("variable.lex_slim ?? 0") * 0.16)).to_string(), "1".into(), (1.0 + armored() * 0.3).to_string()];
+        // Dos placas montadas y otras dos que bajan por fuera del brazo.
+        b.cube([x(4.6, 3.6), 24.9, -2.05], [3.6, 0.5, 4.1], &plate(0.5, 3)).cube([x(4.1, 4.5), 23.1, -2.6], [4.5, 1.9, 5.2], &plate(0.44, 5));
+        let low = m.bone(&format!("lexPlaca{side}"), &me, [k * 8.4, 23.2, 0.0]);
         low.rotates("", "", (own(1) * 9.0 + sin(life() * 62.0 + k * 30.0 - 40.0) * 0.8 - thump(1) * 5.0) * -k);
-        low.cube([x(7.7, 2.7), 21.9, -3.3], [2.7, 2.4, 6.6], &plate(0.4, 7)).cube([x(8.1, 2.6), 20.2, -2.7], [2.6, 2.0, 5.4], &plate(0.36, 9));
+        low.cube([x(7.9, 0.95), 21.2, -2.45], [0.95, 2.1, 4.9], &plate(0.4, 7)).cube([x(8.0, 0.9), 19.6, -2.1], [0.9, 1.8, 4.2], &plate(0.36, 9));
         // La ranura con la brasa, entre placa y placa.
         let b = of(&mut m, &me);
-        b.cube([x(5.1, 4.72), 25.3, -3.3], [4.72, 0.5, 6.6], &plain(EMBER.glow(0.35)));
-        for z in [-2.4, 0.0, 2.4] {
-            b.block([k * 10.05, 24.95, z], [0.35, 0.7, 0.7], &solid(OLDGOLD, 0.7, 3));
+        b.cube([x(4.5, 3.8), 24.72, -2.25], [3.8, 0.36, 4.5], &plain(EMBER.glow(0.35)));
+        for z in [-1.8, 0.0, 1.8] {
+            b.block([k * 8.62, 24.1, z], [0.25, 0.5, 0.5], &solid(OLDGOLD, 0.7, 3));
         }
-        let b = m.bone(&format!("lexBrasa{side}"), &me, [k * 7.4, 25.5, 0.0]);
+        let b = m.bone(&format!("lexBrasa{side}"), &me, [k * 6.4, 24.9, 0.0]);
         b.scales(grown(own(1)));
-        b.block([k * 7.46, 25.55, 0.0], [4.95, 0.62, 6.9], &plain(EMBER.glow(0.8)));
+        b.block([k * 6.4, 24.9, 0.0], [4.0, 0.42, 4.7], &plain(EMBER.glow(0.8)));
         // Los pinchos.
         for (i, (from, to, wide)) in [
-            ([7.3, 26.4, 0.0], [9.6, 32.2, 0.0], 2.0),
-            ([6.7, 26.0, -2.0], [8.0, 29.6, -3.9], 1.4),
-            ([6.7, 26.0, 2.0], [8.0, 29.6, 3.9], 1.4),
-            ([9.6, 24.6, -1.9], [13.6, 27.0, -3.0], 1.35),
-            ([9.6, 24.6, 1.9], [13.6, 27.0, 3.0], 1.35),
+            ([6.3, 25.2, 0.0], [7.9, 28.9, 0.0], 1.35),
+            ([5.9, 25.1, -1.4], [6.8, 27.4, -2.5], 0.95),
+            ([5.9, 25.1, 1.4], [6.8, 27.4, 2.5], 0.95),
+            ([8.3, 23.9, -1.4], [10.9, 25.5, -2.1], 0.95),
+            ([8.3, 23.9, 1.4], [10.9, 25.5, 2.1], 0.95),
         ]
         .into_iter()
         .enumerate()
@@ -230,17 +246,17 @@ pub fn pauldrons() -> Model {
             let (a, e) = (flip(from, k), flip(to, k));
             let b = m.bone(&format!("lexPincho{side}{i}"), &me, a);
             b.scales(max(own(0) + sin(life() * 80.0 + i as f32 * 60.0) * 0.012, 0.05));
-            let bend = plus(between(a, e, 0.5), [k * -0.35, 0.3, 0.0]);
+            let bend = plus(between(a, e, 0.5), [k * -0.25, 0.2, 0.0]);
             let line = curve(&[a, bend, e], 5);
             limb(b, &line, BACK, |t| [wide * (1.0 - t * 0.86); 2], move |a| horn.at(a));
             let tip = m.bone(&format!("lexPunta{side}{i}"), &format!("lexPincho{side}{i}"), line[3]);
             tip.scales(grown(own(1) * own(0) * 0.92));
             limb(tip, &line[3..], BACK, |t| [wide * (0.52 - t * 0.34); 2], |a| EMBER.glow(0.55 + a.t * 0.4));
         }
-        let b = m.bone(&format!("lexRemache{side}"), &format!("lexPlaca{side}"), [k * 10.6, 22.8, 0.0]);
+        let b = m.bone(&format!("lexRemache{side}"), &format!("lexPlaca{side}"), [k * 8.8, 21.9, 0.0]);
         b.scales(max(own(0), 0.05));
-        thorn(b, [k * 10.3, 22.9, 0.0], [k * 13.0, 22.6, 0.0], 1.2, 4, &solid(PALE, 0.62, 4));
-        burst(&mut m, &format!("lexChispa{side}"), &me, [k * 8.6, 27.4, 0.0], 8, 6.0, 0.45, [EMBER.glow(0.9), EMBER.glow(0.5)], own(2));
+        thorn(b, [k * 8.6, 22.0, 0.0], [k * 10.4, 21.8, 0.0], 0.9, 4, &solid(PALE, 0.62, 4));
+        burst(&mut m, &format!("lexChispa{side}"), &me, [k * 7.2, 26.2, 0.0], 8, 6.0, 0.45, [EMBER.glow(0.9), EMBER.glow(0.5)], own(2));
     }
     m
 }

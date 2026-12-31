@@ -1,4 +1,4 @@
-//! Carteles con transparencia y brillo: con ellos se ven las partículas.
+//! Carteles con transparencia y brillo: con ellos se ven las partículas y la luz.
 
 use std::arch::x86_64::*;
 
@@ -23,7 +23,8 @@ pub struct Sprite {
     /// Arriba a la izquierda, arriba a la derecha, abajo a la derecha y abajo a
     /// la izquierda, como los cuadriláteros.
     pub corners: [V3; 4],
-    /// Su dibujo en la hoja: de dónde a dónde, en píxeles.
+    /// En cuál de las hojas está su dibujo, y de dónde a dónde, en píxeles.
+    pub art: usize,
     pub uv: [f32; 4],
     pub tint: [f32; 4],
     pub mix: Mix,
@@ -43,10 +44,11 @@ pub(super) struct Ready {
     /// De 0 a 256.
     tint: [i16; 4],
     mix: Mix,
+    art: usize,
 }
 
 /// Los que se ven, del más lejano al más cercano.
-pub(super) fn ready(all: &[Sprite], sheet: &Picture, lens: &Lens, size: [usize; 2]) -> Vec<Ready> {
+pub(super) fn ready(all: &[Sprite], sheets: &[&Picture], lens: &Lens, size: [usize; 2]) -> Vec<Ready> {
     let mut order: Vec<(f32, Ready)> = all
         .iter()
         .filter(|s| s.tint[3] > 0.004)
@@ -56,8 +58,8 @@ pub(super) fn ready(all: &[Sprite], sheet: &Picture, lens: &Lens, size: [usize; 
             if far.iter().any(|z| *z < FAR * -0.97) {
                 return None;
             }
-            let plot = Plot::new(&c, s.uv, sheet, size, 0.0)?;
-            Some((far.iter().sum(), Ready { plot, tint: s.tint.map(|v| (v.clamp(0.0, 1.0) * 256.0) as i16), mix: s.mix }))
+            let plot = Plot::new(&c, s.uv, sheets.get(s.art)?, size, 0.0)?;
+            Some((far.iter().sum(), Ready { plot, tint: s.tint.map(|v| (v.clamp(0.0, 1.0) * 256.0) as i16), mix: s.mix, art: s.art }))
         })
         .collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -66,7 +68,8 @@ pub(super) fn ready(all: &[Sprite], sheet: &Picture, lens: &Lens, size: [usize; 
 
 impl Ready {
     /// La parte que cae en unas filas.
-    pub(super) fn paint(&self, sheet: &Picture, slate: &mut Slate) {
+    pub(super) fn paint(&self, sheets: &[&Picture], slate: &mut Slate) {
+        let sheet = sheets[self.art];
         match self.mix {
             Mix::Cut => self.plot.each(sheet, slate, Veil::<0>(self.tint)),
             Mix::Soft => self.plot.each(sheet, slate, Veil::<1>(self.tint)),
@@ -152,13 +155,13 @@ mod tests {
         let view = View { yaw: 0.0, pitch: 0.0, center: [0.0; 3], zoom: 1.0 };
         let [r, u, f] = view.axes();
         let at = |x: f32, y: f32, z: f32| std::array::from_fn(|i| r[i] * x + u[i] * y + f[i] * z);
-        let s = Sprite { corners: [at(-8.0, 8.0, 0.0), at(8.0, 8.0, 0.0), at(8.0, -8.0, 0.0), at(-8.0, -8.0, 0.0)], uv: [0.0, 0.0, 4.0, 4.0], tint: [1.0, 1.0, 1.0, alpha], mix };
+        let s = Sprite { corners: [at(-8.0, 8.0, 0.0), at(8.0, 8.0, 0.0), at(8.0, -8.0, 0.0), at(-8.0, -8.0, 0.0)], art: 0, uv: [0.0, 0.0, 4.0, 4.0], tint: [1.0, 1.0, 1.0, alpha], mix };
         let mut far = s.clone();
         far.corners = far.corners.map(|c| std::array::from_fn(|i| c[i] + f[i] * 3.0));
         far.tint = [0.0, 0.0, 1.0, 1.0];
         far.mix = Mix::Cut;
         let all = if back { vec![s, far] } else { vec![s] };
-        Canvas::default().render(&Scene { quads: &[], textures: &[], sprites: &all, sheet: &sheet, view, size: [9, 9], soft: 2 }).at(4, 4)
+        Canvas::default().render(&Scene { quads: &[], textures: &[], sprites: &all, sheets: &[&sheet], view, size: [9, 9], soft: 2 }).at(4, 4)
     }
 
     /// Da igual en qué orden lleguen, y sobre la nada no se oscurecen.
@@ -188,8 +191,8 @@ mod tests {
         let square = |z: f32| [[-8.0, 8.0], [8.0, 8.0], [8.0, -8.0], [-8.0, -8.0]].map(|[x, y]: [f32; 2]| -> V3 { std::array::from_fn(|i| r[i] * x + u[i] * y + f[i] * z) });
         for (z, seen) in [(3.0, [0, 0, 250, 255]), (-3.0, [200, 100, 0, 255])] {
             let body = Quad { at: Quad::sides(square(0.0)), uv: [0.0, 0.0, 4.0, 4.0], texture: 0, glow: true, look: Look::Full, closed: 0 };
-            let s = Sprite { corners: square(z), uv: [0.0, 0.0, 4.0, 4.0], tint: [1.0; 4], mix: Mix::Cut };
-            let p = Canvas::default().render(&Scene { quads: &[body], textures: &[&blue], sprites: &[s], sheet: &sheet, view, size: [9, 120], soft: 2 });
+            let s = Sprite { corners: square(z), art: 0, uv: [0.0, 0.0, 4.0, 4.0], tint: [1.0; 4], mix: Mix::Cut };
+            let p = Canvas::default().render(&Scene { quads: &[body], textures: &[&blue], sprites: &[s], sheets: &[&sheet], view, size: [9, 120], soft: 2 });
             assert_eq!([5, 60, 115].map(|y| p.at(4, y)), [seen; 3], "a {z}");
         }
     }

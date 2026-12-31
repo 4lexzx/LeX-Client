@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use super::memory::{read, read_into, text};
 use super::offsets::Packs;
-use crate::hook::{Original, inline};
+use crate::hook::{Original, inline, vtable};
 use lex_pack::source::Chosen;
 use crate::{info, warning};
 
@@ -79,6 +79,51 @@ const OFFHAND: Uuid = [0xcd36_4181_7663_4be7, 0x8977_20a2_bf2c_7964];
 static OFFHAND_SLOT: AtomicBool = AtomicBool::new(false);
 /// Cuántas veces ha rehecho el juego su lista.
 static VERSION: AtomicUsize = AtomicUsize::new(0);
+
+// --- que no se lo lleven mientras lo leen ---
+
+/// Desde un paquete hasta quien lee sus archivos.
+const READER: [usize; 3] = [0, 8, 8];
+/// Lo que mide, contando solo lo que se mira.
+const READER_SIZE: usize = 0xF0;
+type Farewell = unsafe extern "C" fn(*mut u8, u32) -> *mut u8;
+static FAREWELL: Original = Original::new();
+
+/// Al arrancar, el juego borra los paquetes que ya había abierto y los abre otra vez, y a veces
+/// otro hilo todavía está leyendo el de LeX: se cierra de golpe. Quien lee los archivos de LeX ya
+/// no se borra nunca; son unos cientos de bytes.
+unsafe fn keep(pack: usize) {
+    unsafe {
+        if FAREWELL.is_set() {
+            return;
+        }
+        let Some(reader) = READER.iter().try_fold(pack, |at, step| read::<usize>(at + step)) else { return };
+        if !ours(reader) {
+            return;
+        }
+        let Some(table) = read::<usize>(reader) else { return };
+        if vtable::replace(table as *mut *const (), 0, farewell as *const (), &FAREWELL) {
+            info!("paquete de LeX protegido al cargar");
+        }
+    }
+}
+
+/// Si lee de la carpeta de LeX.
+fn ours(reader: usize) -> bool {
+    (8..READER_SIZE).step_by(8).any(|k| text(reader + k, 1024).is_some_and(|t| t.contains(lex_pack::build::FOLDER)))
+}
+
+unsafe extern "C" fn farewell(reader: *mut u8, flags: u32) -> *mut u8 {
+    unsafe {
+        if ours(reader as usize) {
+            #[cfg(feature = "dev")]
+            crate::log::guard("despedida", || info!("el juego suelta el paquete de LeX desde {}", crate::dev::callers()));
+            return reader;
+        }
+        let original: Farewell = FAREWELL.get();
+        original(reader, flags)
+    }
+}
 
 /// Lo último que se hizo, para enseñarlo en el menú.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -311,6 +356,9 @@ unsafe fn arrange(full: *mut Stack, global: *const Stack, server: usize, forced:
             VERSION.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(ids) = ids {
+            if let Some(i) = ids.iter().position(|id| *id == lex_core::PACK_ID) {
+                keep(pack_of(item(global, i)));
+            }
             if mine {
                 follow_yours((0..count).filter(|i| ids[*i] != lex_core::PACK_ID).map(|i| (spell_uuid(&ids[i]), variant(item(global, i) as usize))).collect());
             }

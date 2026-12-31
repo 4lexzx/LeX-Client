@@ -155,15 +155,6 @@ const NARROW: f32 = 60.0;
 /// Lo menos que puede medir el menú para que quepa todo.
 pub const LEAST: Vec2 = vec2(760.0, 460.0);
 
-/// «32 capas», «35 para la cabeza».
-fn how_many(slot: Slot, n: usize) -> String {
-    match slot {
-        Slot::Head => format!("{n} para la cabeza"),
-        Slot::Body => format!("{n} para el cuerpo"),
-        _ => format!("{n} {}", slot.name().to_lowercase()),
-    }
-}
-
 /// Una fila de la barra lateral.
 enum Row {
     Title(&'static str),
@@ -262,9 +253,8 @@ impl Menu {
             }
             Tab::Modules => self.grid(&mut ui, env, body),
             Tab::Cosmetics => {
-                if let Some((slot, on)) = self.closet.show(&mut ui, env.kit, env.dress, &self.search, body) {
-                    self.actions.push(Action::Wear(slot, on));
-                }
+                let changes = self.closet.show(&mut ui, env.kit, env.dress, &self.search, body);
+                self.actions.extend(changes.into_iter().map(|(slot, on)| Action::Wear(slot, on)));
             }
             Tab::Skins => {
                 if let Some(o) = env.launch.as_deref().and_then(|l| self.skins.show(&mut ui, env.kit, env.dress, &l.skins, body)) {
@@ -457,7 +447,7 @@ impl Menu {
         let end = text(ui.painter(), pos2(fold.right() + 10.0, y), Align2::LEFT_CENTER, name, strong(TITLE), WHITE).right();
         let field = Rect::from_min_size(pos2(right - 220.0, y - 17.0), vec2(220.0, 34.0));
         if self.tab == Tab::Cosmetics {
-            text(ui.painter(), pos2(end + 12.0, y + 1.0), Align2::LEFT_CENTER, &how_many(self.closet.slot, self.closet.count()), plain(TEXT), FAINT);
+            text(ui.painter(), pos2(end + 12.0, y + 1.0), Align2::LEFT_CENTER, &self.closet.count(), plain(TEXT), FAINT);
             env.kit.field(ui, field, "buscar", &mut self.search, "Buscar cosmético", Some(sign::SEARCH));
         }
         if self.tab != Tab::Modules {

@@ -13,8 +13,11 @@
 //! respecto al cuerpo; `lex_mk` agachado, de golpe, como el propio cuerpo; y
 //! `lex_g0`–`lex_g11` las cuentas de cada una.
 
+mod back;
 mod beings;
 mod forces;
+mod glow;
+mod light;
 mod realms;
 pub(crate) use realms::glyph;
 
@@ -36,7 +39,7 @@ const fn aura(id: &'static str, name: &'static str, model: fn() -> Model, densit
     Aura { id, name, model, density, frames, fps }
 }
 
-pub static ALL: [Aura; 14] = [
+pub static ALL: [Aura; 25] = [
     aura("aura-skulls", "Calaveras", beings::skulls, 4.0, 8, 12.0),
     aura("aura-dragons", "Cuatro dragones", beings::dragons, 4.0, 1, 1.0),
     aura("aura-ember", "Fuego", forces::fire, 3.0, 8, 13.0),
@@ -51,6 +54,17 @@ pub static ALL: [Aura; 14] = [
     aura("aura-blood", "Sangre", forces::blood, 3.0, 8, 9.0),
     aura("aura-galaxy", "Galaxia", realms::galaxy, 3.0, 8, 7.0),
     aura("aura-code", "Código", realms::code, 3.0, 16, 13.0),
+    aura("aura-aurora", "Aurora boreal", glow::aurora, 3.0, 1, 1.0),
+    aura("aura-unleashed", "Energía desatada", light::unleashed, 3.0, 8, 14.0),
+    aura("aura-comets", "Cometas", light::comets, 3.0, 1, 1.0),
+    aura("aura-tide", "Corriente de agua", light::tide, 3.0, 8, 10.0),
+    aura("aura-honeycomb", "Escudo de panal", light::honeycomb, 4.0, 8, 7.0),
+    aura("aura-blackflash", "Relámpago negro", light::blackflash, 3.0, 8, 15.0),
+    aura("aura-ribbons", "Cintas de luz", back::ribbons, 3.0, 8, 9.0),
+    aura("aura-ninetails", "Nueve colas", back::tails, 3.0, 8, 12.0),
+    aura("aura-drums", "Tambores del trueno", back::drums, 4.0, 8, 15.0),
+    aura("aura-speed", "Velocista", back::speed, 3.0, 8, 17.0),
+    aura("aura-clock", "Reloj del tiempo", back::clock, 4.0, 1, 1.0),
 ];
 
 // --- las cuentas de todas ---
@@ -201,8 +215,16 @@ fn turning(i: usize, speeds: [f32; 5], more: impl Into<M>) -> (usize, M) {
     (i, rest(own(i) + var("dt") * (by(0, speeds) + more.into()), 3600.0))
 }
 
-/// Una pieza suelta: dónde está, cómo está girada y su tamaño.
+/// Lo que se ciñen al cuerpo las de piezas grandes, para no llenar la pantalla.
+const SNUG: f32 = 0.86;
+
+/// Una pieza suelta de las grandes: dónde está, cómo está girada y su tamaño.
 fn piece<'a>(m: &'a mut Model, name: &str, at: P, turn: P, size: impl Into<M>) -> &'a mut Bone {
+    let [x, y, z] = at;
+    placed(m, name, [x * SNUG, y, z * SNUG], turn, size.into() * SNUG)
+}
+/// Lo mismo, tal cual se dice.
+fn placed<'a>(m: &'a mut Model, name: &str, at: P, turn: P, size: impl Into<M>) -> &'a mut Bone {
     let ([x, y, z], [a, b, c], size) = (at, turn, size.into());
     let bone = m.bone(name, "aura", [0.0; 3]).moves(x, y, z).rotates(a, b, c);
     if size != M::N(1.0) {
@@ -298,6 +320,7 @@ mod tests {
     /// distinta en cada una.
     #[test]
     fn they_never_stand_still_and_change_with_you() {
+        let mut wrong = Vec::new();
         for i in 0..ALL.len() {
             let mut shapes = Vec::new();
             for act in Act::ALL {
@@ -310,21 +333,28 @@ mod tests {
                 s.run(0.25, doing.0);
                 let b = s.corners();
                 let moved = a.iter().zip(&b).map(|(p, q)| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max);
-                assert!(moved > 0.3, "{} no se mueve: {act:?} {moved}", ALL[i].id);
+                // Van más pegadas al cuerpo que al principio: lo que se mueven, también.
+                if moved < 0.35 * SNUG {
+                    wrong.push(format!("{} no se mueve: {act:?} {moved}", ALL[i].id));
+                }
                 shapes.push(b);
             }
             for a in 0..shapes.len() {
                 for b in 0..a {
                     let far: f32 = shapes[a].iter().zip(&shapes[b]).map(|(p, q)| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>().sqrt()).sum::<f32>() / shapes[a].len() as f32;
-                    assert!(far > 2.5, "{}: la postura {a} es como la {b} ({far})", ALL[i].id);
+                    if far < 2.5 * SNUG {
+                        wrong.push(format!("{}: la postura {a} es como la {b} ({far})", ALL[i].id));
+                    }
                 }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Nadando en F5 no tapa la pantalla: ni el centro, ni más que tu cuerpo.
     #[test]
     fn swimming_leaves_the_screen_free() {
+        let mut wrong = Vec::new();
         for i in 0..ALL.len() {
             let mut s = Stage::new(&Skin::default());
             s.nobody();
@@ -333,8 +363,11 @@ mod tests {
                 s.run(0.7, Act::Swim.at(0.0).0);
                 let p = s.f5(false, 160, 90);
                 let filled = p.px.iter().filter(|c| c[3] > 100).count() as f32 / p.px.len() as f32;
-                assert!(filled < 0.045, "{} tapa el {:.1} %", ALL[i].id, filled * 100.0);
+                if filled > 0.045 {
+                    wrong.push(format!("{} tapa el {:.1} %", ALL[i].id, filled * 100.0));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

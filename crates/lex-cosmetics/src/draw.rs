@@ -202,9 +202,9 @@ impl View {
 pub struct Scene<'a> {
     pub quads: &'a [Quad],
     pub textures: &'a [&'a Picture],
-    /// Las partículas, con su hoja de dibujos.
+    /// Las partículas y la luz, con sus hojas de dibujos.
     pub sprites: &'a [Sprite],
-    pub sheet: &'a Picture,
+    pub sheets: &'a [&'a Picture],
     pub view: View,
     pub size: [usize; 2],
     /// Puntos por píxel en cada eje, hasta cuatro.
@@ -306,7 +306,7 @@ impl Canvas {
         let mut order: Vec<u64> = placed.iter().zip(0u64..).map(|(p, i)| u64::from(!p.plot.front.max(0.0).to_bits()) << 32 | i).collect();
         order.sort_unstable();
         let order: Vec<([u16; 2], u32)> = order.into_iter().map(|k| (placed[k as u32 as usize].plot.rows, k as u32)).collect();
-        let ready = sprites::ready(scene.sprites, scene.sheet, &lens, size);
+        let ready = sprites::ready(scene.sprites, scene.sheets, &lens, size);
         // Con poco que pintar, repartirlo cuesta más que hacerlo.
         let whole = (size[0] * size[1]) as f32;
         let work = placed.iter().map(|p| &p.plot).chain(ready.iter().map(|r| &r.plot)).map(|p| p.area().min(whole)).sum::<f32>();
@@ -326,7 +326,7 @@ impl Canvas {
                 placed[*which as usize].paint(&mut slate);
             }
             for r in ready.iter().filter(|r| here(r.plot.rows)) {
-                r.paint(scene.sheet, &mut slate);
+                r.paint(scene.sheets, &mut slate);
             }
             match soft {
                 1 => slate.join::<1, T>(&mut out, over, &make),
@@ -364,12 +364,12 @@ mod tests {
 
     fn faces(m: &Model, sheet: &Sheet) -> Vec<Quad> {
         let (mut names, mut quads) = (Names::default(), Vec::new());
-        Figure::new(m, sheet, Moves::new(m, &mut names).unwrap()).pose(&Values::default(), &|_| [[0.0; 3]; 2], 0, &mut quads);
+        Figure::new(m, sheet, Moves::new(m, &mut names).unwrap()).pose(&Values::default(), &|_| [[0.0; 3]; 2], [0, 0], &mut quads, &mut Vec::new());
         quads
     }
 
     fn render(quads: &[Quad], textures: &[&Picture], view: View, size: [usize; 2], soft: usize) -> Picture {
-        Canvas::default().render(&Scene { quads, textures, sprites: &[], sheet: &Picture::default(), view, size, soft })
+        Canvas::default().render(&Scene { quads, textures, sprites: &[], sheets: &[], view, size, soft })
     }
 
     /// El mismo dibujo sin ningún atajo: punto a punto y todas las caras.

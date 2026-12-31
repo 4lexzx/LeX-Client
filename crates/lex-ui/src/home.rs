@@ -124,7 +124,7 @@ struct Thumbs {
 impl Thumbs {
     fn update(&mut self, ui: &Ui, dress: &Dress, side: usize) {
         if self.wanted != dress.worn || self.side != side {
-            let changed: Vec<(usize, usize)> = (0..SLOTS).filter(|i| self.side != side || self.wanted[*i] != dress.worn[*i]).filter_map(|i| Some((i, dress.worn[i]?))).collect();
+            let changed: Vec<(usize, usize)> = Slot::TABS.map(|t| dress.shown(t).index()).into_iter().filter(|i| self.side != side || self.wanted[*i] != dress.worn[*i] || self.seen[*i].is_none()).filter_map(|i| Some((i, dress.worn[i]?))).collect();
             for i in 0..SLOTS {
                 if self.side != side || self.wanted[i] != dress.worn[i] {
                     self.seen[i] = None;
@@ -341,16 +341,19 @@ impl Home {
 
     /// Lo que llevas puesto.
     fn worn(&mut self, ui: &mut Ui, kit: &mut Kit, dress: &Dress, r: Rect) -> Option<Go> {
-        let n = dress.worn.iter().flatten().count();
-        let mut out = head(ui, kit, r, "cosmeticos", "Llevas puesto", &if n == 0 { "Nada".into() } else { format!("{n} de {SLOTS}") }).then_some(Go::Closet(Slot::ALL[0]));
+        const TABS: usize = Slot::TABS.len();
+        // Las armas cuentan como una cosa, tengan el aspecto que tengan.
+        let shown = Slot::TABS.map(|t| dress.shown(t));
+        let n = shown.iter().filter(|s| dress.worn[s.index()].is_some()).count();
+        let mut out = head(ui, kit, r, "cosmeticos", "Llevas puesto", &if n == 0 { "Nada".into() } else { format!("{n} de {TABS}") }).then_some(Go::Closet(Slot::TABS[0]));
         let body = Rect::from_min_max(r.min + vec2(17.0, 46.0), r.max - vec2(17.0, 16.0));
-        const IN_ROW: usize = 5;
+        const IN_ROW: usize = 7;
         const GAP: f32 = 9.0;
-        let rows = SLOTS.div_ceil(IN_ROW);
+        let rows = TABS.div_ceil(IN_ROW);
         let size = vec2((body.width() + GAP) / IN_ROW as f32 - GAP, (body.height() + GAP) / rows as f32 - GAP);
         let side = size.x.min(size.y).max(1.0).floor();
         self.thumbs.update(ui, dress, (side * ui.ctx().pixels_per_point()).round() as usize);
-        for (i, slot) in Slot::ALL.into_iter().enumerate() {
+        for (i, slot) in shown.into_iter().enumerate() {
             let at = vec2((i % IN_ROW) as f32 * (size.x + GAP), (i / IN_ROW) as f32 * (size.y + GAP));
             let b = kit::snap(ui, Rect::from_min_size(body.min + at, size));
             let id = ui.scope_id().with(("puesto", i));
@@ -358,8 +361,8 @@ impl Home {
             let hot = kit.hover(ui, id, response.hovered());
             let p = ui.painter();
             p.rect_filled(b, 10.0, mix(hex(0x141923), hex(0x1D2431), hot));
-            let worn = dress.worn[i].and_then(|n| catalog::of(slot).get(n));
-            match (&self.thumbs.seen[i], worn) {
+            let worn = dress.worn[slot.index()].and_then(|n| catalog::of(slot).get(n));
+            match (&self.thumbs.seen[slot.index()], worn) {
                 (Some(t), Some(_)) => {
                     glow(p, b, b.center(), size.x * 0.55, mix(hex(0x3B4860), hex(0x4C5C7A), hot));
                     kit::soften(p, b, 10.0, CARD);
@@ -369,7 +372,7 @@ impl Home {
             }
             p.rect_stroke(b, 10.0, Stroke::new(kit::line(ui, 1.0), mix(HAIR, Color32::from_white_alpha(46), hot)), StrokeKind::Inside);
             if response.hovered() {
-                kit.tip(b, format!("{}: {}", slot.name(), worn.map_or("nada puesto", |w| w.name)));
+                kit.tip(b, format!("{}: {}", slot.title(), worn.map_or(if slot.tool().is_some() { "aspecto normal" } else { "nada puesto" }, |w| w.name)));
             }
             if response.clicked() {
                 out = Some(Go::Closet(slot));

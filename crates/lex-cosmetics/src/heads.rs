@@ -12,13 +12,20 @@ use crate::model::{Bone, Face, Model, Picture, Rgba, V3};
 use crate::paint::*;
 use crate::rite::*;
 
+mod anime;
 mod cloth;
 mod crowns;
+mod east;
+mod faces;
+mod fit;
 mod hats;
 mod helms;
 pub(crate) use helms::glint;
+mod heroes;
 mod horns;
+mod legends;
 mod masks;
+mod spirits;
 
 /// Píxeles por unidad: el grano de las mascotas.
 const GRAIN: f32 = 4.0;
@@ -33,7 +40,9 @@ const BACK: V3 = [0.0, 0.0, 1.0];
 fn base(id: &str, lasts: f32) -> Model {
     let mut m = Model::new();
     m.before = C.each_frame(id, lasts);
-    m.bone("lexCabeza", "head", [0.0, 32.0, 0.0]);
+    // A la medida de la cabeza; con un casco de armadura puesto, por encima de él.
+    m.bone("lexAjuste", "head", [0.0, 28.0, 0.0]).scales(0.9 + raw("(variable.lex_he ?? 0)") * 0.1);
+    m.bone("lexCabeza", "lexAjuste", [0.0, 32.0, 0.0]);
     m
 }
 fn own(i: usize) -> M {
@@ -55,6 +64,9 @@ pub(crate) const HIDE: Ramp = Ramp([0x16050A, 0x2A0A10, 0x47101A, 0x6B1823, 0x96
 pub(crate) const ASH: Ramp = Ramp([0x0D0A0A, 0x1A1514, 0x2A2321, 0x3E3532, 0x5A4E49, 0x837369]);
 pub(crate) const DUSK: Ramp = Ramp([0x19191C, 0x2B2B30, 0x434248, 0x625F63, 0x88837F, 0xBBB3A6]);
 pub(crate) const OLDGOLD: Ramp = Ramp([0x3A230B, 0x6B4413, 0xA06C1D, 0xD09A30, 0xF2CB5E, 0xFFF0B4]);
+/// Laca negra y seda roja, las de las armaduras de samurái.
+pub(crate) const LACQUER: Ramp = Ramp([0x08080B, 0x111117, 0x1D1D26, 0x2D2D3A, 0x4A4A60, 0x8585A3]);
+pub(crate) const SILK: Ramp = Ramp([0x2E0509, 0x540A12, 0x86131D, 0xB8212A, 0xE2413F, 0xFF8A78]);
 
 // --- piezas ---
 
@@ -90,9 +102,47 @@ pub(crate) fn burst(m: &mut Model, name: &str, parent: &str, at: V3, n: usize, f
 /// Una onda que se abre: un aro que crece y se desvanece cuando `x` va de 0 a 1.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wave_ring(m: &mut Model, name: &str, parent: &str, at: V3, axes: [V3; 2], thick: f32, r: Ramp, x: M) {
-    let b = m.bone(name, parent, at);
-    b.scales(pick(below(0.004, &x) , &x, 0.001));
-    hoop(b, at, axes[0], axes[1], 16, [0.0, 1.0], [thick, thick], move |a| r.glow(0.62 + (a.d * 0.8).sin() * 0.25));
+    // Dos aros: el de fuera, entero; el de dentro, a trazos y un poco más lento. Se van
+    // rompiendo al final en vez de quedarse parados.
+    for (n, (big, until)) in [(1.0f32, 0.86f32), (0.8, 0.98)].into_iter().enumerate() {
+        let b = m.bone(&if n == 0 { name.to_string() } else { format!("{name}b") }, parent, at);
+        let open = (1.0 - (1.0 - &x) * (1.0 - &x)) * big;
+        b.scales(pick(both(below(0.004, &x), below(&x, until)), open, 0.001));
+        let thick = thick * if n == 0 { 1.0 } else { 0.62 };
+        hoop(b, at, axes[0], axes[1], 16, [0.0, 1.0], [thick, thick], move |a| if n == 1 && (a.t * 11.0).fract() > 0.62 { CLEAR } else { r.glow(0.62 + (a.d * 0.8).sin() * 0.25) });
+    }
+}
+
+/// Dos cintas que cuelgan de un sitio en `n` tramos de `long`: siguen a la cadena del reloj
+/// y caen a plomo mires donde mires. `[apart, open]`: lo separadas que nacen y los grados
+/// que se abren. `f` recibe el ancho (de −1 a 1), lo recorrido, lo mismo de 0 a 1, y el
+/// momento.
+#[allow(clippy::too_many_arguments)]
+fn tails(m: &mut Model, name: &str, at: V3, [apart, open]: [f32; 2], n: usize, long: f32, wide: f32, thick: f32, f: impl Fn(f32, f32, f32, f32) -> Rgba + Send + Sync + 'static) {
+    let f = Arc::new(f);
+    for (k, side) in SIDES {
+        let mut parent = "lexCabeza".to_string();
+        for i in 0..n {
+            let from = i as f32 * long;
+            let p = plus(at, [k * apart, -from, if k > 0.0 { 0.0 } else { thick * 0.5 }]);
+            let me = format!("{name}{side}{i}");
+            let [x, z] = C.link(i);
+            let b = m.bone(&me, &parent, p);
+            // Una va un poco por detrás de la otra, para que no sean dos copias.
+            let late = if k > 0.0 { M::N(0.0) } else { sin(var("p") * 0.8 + i as f32 * 63.0) * (1.2 + i as f32 * 0.6) };
+            if i > 0 {
+                b.rotates(x * if at[2] < 0.0 { 0.3 } else { 1.0 } + late, "", z);
+            } else if at[2] < 0.0 {
+                // Por delante no se mete en el pecho.
+                b.rotates(clamp(x * 0.2 + plumb(), -80.0, 6.0) + late, "", z - k * open);
+            } else {
+                b.rotates(clamp(x + plumb(), -3.0, 158.0) + late, "", z - k * open);
+            }
+            let f = f.clone();
+            cutout(b, p, [0.0; 3], [[-wide / 2.0, -long - 0.1], [wide / 2.0, 0.0]], 0.0, thick, GRAIN, move |[x, y], time| f(x / (wide / 2.0), from - y, (from - y) / (n as f32 * long), time));
+            parent = me;
+        }
+    }
 }
 
 /// Dónde hay una grieta, sobre una pieza larga.
@@ -125,7 +175,7 @@ macro_rules! head {
     };
 }
 
-pub static ALL: [Thing; 35] = [
+pub static ALL: [Thing; 56] = [
     head!("head-horns", "Cuernos de demonio", 1, horns::demon),
     head!("head-hornsend", "Cuernos del End", 1, horns::ender),
     head!("head-ram", "Cuernos de carnero", 1, horns::ram),
@@ -155,34 +205,54 @@ pub static ALL: [Thing; 35] = [
     head!("head-bandrgb", "Bandana RGB", 24, cloth::rgb_band),
     head!("head-bandglitch", "Bandana glitch", 8, cloth::glitch),
     head!("head-bandskull", "Bandana de calaveras", 1, cloth::bones),
-    head!("head-kitsune", "Kitsune negra", 8, masks::kitsune),
-    head!("head-oni", "Máscara de oni", 1, masks::oni),
-    head!("head-skull", "Máscara de calavera", 8, masks::bone_mask),
+    head!("head-kitsune", "Kitsune negra", 8, spirits::kitsune),
+    head!("head-oni", "Máscara de oni", 1, spirits::oni),
+    head!("head-skull", "Máscara de calavera", 8, spirits::bone_mask),
     head!("head-phones", "Auriculares RGB", 16, masks::phones),
     head!("head-goggles", "Gafas de aviador", 1, masks::goggles),
     head!("head-visor", "Visor táctico", 16, masks::visor),
+    head!("head-ninja", "Máscara ninja", 8, east::ninja, 8.0),
+    head!("head-kasa", "Sombrero de ronin", 1, east::kasa),
+    head!("head-opera", "Las mil caras", 1, east::opera, 8.0),
+    head!("head-cracked", "Máscara quebrada", 1, faces::cracked, 8.0),
+    head!("head-ghoul", "Máscara del hambre", 1, faces::ghoul, 8.0),
+    head!("head-flameskull", "Cráneo en llamas", 8, heroes::flameskull, 8.0),
+    head!("head-hero", "Casco de héroe", 1, heroes::hero, 8.0),
+    head!("head-gaze", "Mirada ardiente", 8, legends::gaze, 6.0),
+    head!("head-thunder", "Mirada de trueno", 8, legends::thunder, 6.0),
+    head!("head-goldhair", "Melena dorada", 8, legends::goldhair, 6.0),
+    head!("head-straw", "Sombrero de paja", 1, legends::straw, 6.0),
+    head!("head-arachnid", "Máscara arácnida", 1, heroes::arachnid, 8.0),
+    head!("head-cowl", "Capucha nocturna", 1, heroes::cowl, 8.0),
+    head!("head-spiral", "Máscara espiral", 1, faces::spiral, 8.0),
+    head!("head-stone", "Máscara de piedra", 1, faces::stone, 8.0),
+    head!("head-blindfold", "Venda negra", 1, faces::blindfold, 8.0),
+    head!("head-commas", "Ojos de tres comas", 8, anime::commas, 12.0),
+    head!("head-scouter", "Rastreador de poder", 8, anime::scouter, 8.0),
+    head!("head-chainsaw", "Cabeza de motosierra", 4, anime::chainsaw, 8.0),
+    head!("head-boar", "Cabeza de jabalí", 1, anime::boar, 8.0),
+    head!("head-wolf", "Yelmo de la bestia", 8, anime::wolf, 8.0),
 ];
 
 /// Lo que sobresalen por encima de la cabeza, en unidades del modelo, los que
 /// llegan a la altura del nombre: así el nombre sube y no cae encima.
-const TALL: [(&str, f32); 17] = [
-    ("head-horns", 6.7),
-    ("head-dragonhorns", 7.1),
-    ("head-hornsfire", 6.8),
-    ("head-hornsice", 7.0),
-    ("head-hornsbroken", 5.2),
-    ("head-hornsonyx", 9.7),
-    ("head-pirate", 9.0),
-    ("head-wizard", 10.5),
+const TALL: [(&str, f32); 16] = [
+    ("head-horns", 5.6),
+    ("head-dragonhorns", 5.9),
+    ("head-hornsfire", 5.7),
+    ("head-hornsice", 5.9),
+    ("head-hornsonyx", 8.3),
+    ("head-pirate", 7.6),
+    ("head-wizard", 9.0),
     ("head-hat", 6.8),
     ("head-samurai", 10.9),
-    ("head-knight", 5.6),
-    ("head-astronaut", 7.0),
-    ("head-crown", 5.1),
-    ("head-crownice", 6.2),
-    ("head-halo", 5.1),
-    ("head-halodark", 8.6),
+    ("head-crownice", 5.1),
+    ("head-halodark", 7.3),
     ("head-oni", 5.2),
+    ("head-opera", 5.2),
+    ("head-flameskull", 7.1),
+    ("head-goldhair", 8.1),
+    ("head-cowl", 5.2),
 ];
 
 /// Cuánto sobresale por encima de la cabeza. 0 si no llega al nombre.

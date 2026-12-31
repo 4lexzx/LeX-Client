@@ -5,7 +5,12 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::LazyLock;
 
+mod beasts;
+mod places;
+mod relief;
+
 use crate::body::{decode, shrink};
+use crate::forge::Thing;
 use crate::model::{Face, Model, Paint, Picture, Rgba, Sheet};
 use crate::paint::{chance, hsv, mix, smoke};
 use crate::spread;
@@ -130,11 +135,19 @@ impl Cape {
 /// Ocho tiras. Cada una gira por su cara de fuera: así el dibujo nunca se abre.
 pub fn model() -> Model {
     let nothing: Paint = std::sync::Arc::new(|_| [0; 4]);
+    let mut m = chain();
+    for (i, b) in m.bones.iter_mut().enumerate() {
+        b.cube([-5.0, 22.0 - 2.0 * i as f32, 2.25], [10.0, 2.0, 0.5], &nothing);
+    }
+    m
+}
+/// Los huesos de las tiras, sin nada puesto.
+fn chain() -> Model {
     let mut m = Model::new();
     for i in 0..STRIPS {
         let top = 24.0 - 2.0 * i as f32;
         let parent = if i == 0 { "body".into() } else { format!("lexCapa{}", i - 1) };
-        let b = m.bone(&format!("lexCapa{i}"), &parent, [0.0, top, 2.75]).cube([-5.0, top - 2.0, 2.25], [10.0, 2.0, 0.5], &nothing);
+        let b = m.bone(&format!("lexCapa{i}"), &parent, [0.0, top, 2.75]);
         // Cada tira gira lo que se separa de la de arriba.
         let bend = |axis: char| if i == 0 { format!("variable.lex_{axis}0") } else { format!("variable.lex_{axis}{i} - variable.lex_{axis}{}", i - 1) };
         b.rotates(bend('c'), "", bend('d'));
@@ -143,9 +156,9 @@ pub fn model() -> Model {
 }
 
 /// Lo que valen al principio. `lex_tela` dice si es de tela; con 0 es de una
-/// pieza, como la del juego.
+/// pieza, como la del juego; `lex_pesa`, cuántas tiras aprieta lo que lleves encima.
 pub fn start() -> Vec<String> {
-    std::iter::once("variable.lex_tela = 1; variable.lex_cx = 5;".to_string()).chain((0..STRIPS).map(|i| format!("variable.lex_c{i} = 5; variable.lex_d{i} = 0;"))).collect()
+    std::iter::once("variable.lex_tela = 1; variable.lex_cx = 5; variable.lex_pesa = 0;".to_string()).chain((0..STRIPS).map(|i| format!("variable.lex_c{i} = 5; variable.lex_d{i} = 0;"))).collect()
 }
 /// Lo que mueve las capas, en cada fotograma: cada tira persigue a la de arriba
 /// con retraso, y el aire las ondula. Si no es de tela, van todas con la primera.
@@ -156,7 +169,8 @@ pub fn physics() -> Vec<String> {
         "variable.lex_cx = math.clamp(5.5 + variable.lex_tela * (math.sin(query.life_time * 41) * 1.6 + math.max(variable.lex_e * math.sin(variable.lex_b - 40), 0) * ((variable.lex_i1 ?? 0) > 0 ? 6 : 1.5)) + (variable.lex_v * 48 + variable.lex_f * 0.9) * (1 - variable.lex_n) + variable.lex_s * 14 + variable.lex_l * 10, 2, 112);".to_string(),
     ];
     for i in 0..STRIPS {
-        let from = if i == 0 { "variable.lex_cx".into() } else { format!("variable.lex_c{}", i - 1) };
+        // Debajo de algo que pesa casi no se levanta; la primera que asoma, sí.
+        let from = if i == 0 { "(variable.lex_pesa > 0 ? math.min(variable.lex_cx, 8.5) : variable.lex_cx)".into() } else { format!("(variable.lex_pesa == {i} ? math.min(variable.lex_cx, 50) : variable.lex_c{})", i - 1) };
         let speed = 13.0 - i as f32 * 0.7;
         let whole = |axis: char| if i == 0 { String::new() } else { format!("!variable.lex_tela ? variable.lex_{axis}0 : ") };
         let wave = format!("variable.lex_tela * math.sin(variable.lex_p - {}) * ({:.1} + variable.lex_v * {:.1})", i * 46, 0.9 + i as f32 * 0.6, 1.3 + i as f32 * 0.8);
@@ -164,6 +178,8 @@ pub fn physics() -> Vec<String> {
         let from = if i == 0 { "(variable.lex_y + variable.lex_tela * math.sin(query.life_time * 53) * 1.4)".into() } else { format!("variable.lex_d{}", i - 1) };
         out.push(format!("variable.lex_d{i} = {}variable.lex_d{i} + ({from} - variable.lex_d{i}) * math.min(query.delta_time * {:.1}, 1);", whole('d'), speed * 0.8));
     }
+    // Lo vuelve a decir en cada fotograma quien pese.
+    out.push("variable.lex_pesa = 0;".into());
     out
 }
 
@@ -520,6 +536,25 @@ pub static ALL: [Cape; 32] = [
     Cape { id: "cape-glass", name: "Vidriera", art: Art::Saved(saved!("glass")), frames: 1, fps: 0.0 },
     Cape { id: "cape-endcape", name: "Vacío del End", art: Art::Saved(saved!("endcape")), frames: 24, fps: 8.0 },
     Cape { id: "cape-pirate", name: "Pirata", art: Art::Painted(pirate), frames: 1, fps: 0.0 },
+];
+
+macro_rules! relief {
+    ($id:literal, $name:literal, $frames:literal, $fps:literal, $make:path) => {
+        Thing { id: $id, name: $name, model: $make, frames: $frames, fps: $fps, density: relief::GRAIN }
+    };
+}
+/// Las que llevan relieve: cada una con su forma.
+pub static RELIEF: [Thing; 10] = [
+    relief!("cape-moondragon", "Dragón de la luna", 6, 4.0, beasts::moondragon),
+    relief!("cape-ghostship", "Barco fantasma", 4, 3.0, beasts::ghostship),
+    relief!("cape-phoenix", "Fénix", 8, 8.0, beasts::phoenix),
+    relief!("cape-oni", "Rostro del oni", 4, 4.0, beasts::oni),
+    relief!("cape-volcano", "Volcán", 8, 8.0, places::volcano),
+    relief!("cape-pagoda", "Pagoda de otoño", 1, 0.0, places::pagoda),
+    relief!("cape-city", "Ciudad de noche", 8, 6.0, places::city),
+    relief!("cape-icefort", "Fortaleza de hielo", 8, 6.0, places::icefort),
+    relief!("cape-graves", "Noche de tumbas", 8, 4.0, places::graves),
+    relief!("cape-rings", "Gigante de los anillos", 6, 4.0, places::rings),
 ];
 
 #[cfg(test)]

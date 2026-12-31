@@ -18,6 +18,7 @@ unsafe impl Plain for u16 {}
 unsafe impl Plain for u32 {}
 unsafe impl Plain for u64 {}
 unsafe impl Plain for i32 {}
+unsafe impl Plain for i64 {}
 unsafe impl Plain for f32 {}
 unsafe impl Plain for usize {}
 unsafe impl<T: Plain, const N: usize> Plain for [T; N] {}

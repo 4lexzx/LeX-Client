@@ -12,7 +12,7 @@ use crate::hook::scan::{self, Image};
 use crate::hook::x86;
 
 /// Sube cuando cambia la forma de buscar, para descartar lo guardado.
-const REVISION: u32 = 12;
+const REVISION: u32 = 14;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offsets {
@@ -34,6 +34,7 @@ pub struct Offsets {
     pub attack: Option<u32>,
     /// Por donde pasa todo lo que suena.
     pub sound: Option<u32>,
+    pub outline: Option<Outline>,
 }
 
 /// Cómo calcula el juego la postura de cada criatura que dibuja.
@@ -128,6 +129,24 @@ pub struct Query {
 pub struct Held {
     /// Dónde llama a dibujarlo: en la mano derecha y en la izquierda.
     pub calls: [u32; 2],
+    /// Quien lo dibuja, tanto con tus ojos como desde fuera.
+    pub flat: u32,
+}
+
+/// Cómo dibuja el juego el borde del bloque al que apuntas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Outline {
+    /// Quien lo hace y, dentro, dónde pide que se pinte.
+    pub make: u32,
+    pub draw: u32,
+    /// Con qué se empieza un dibujo y con qué se le pone cada punto.
+    pub begin: u32,
+    pub vertex: u32,
+    /// En la pantalla, dónde está el color con el que pinta.
+    pub color: u32,
+    /// En quien lo hace, la cámara; y cómo se llega a tus ojos desde lo que recibe.
+    pub camera: u32,
+    pub eyes: [u32; 2],
 }
 
 /// La física de los objetos del suelo, que además hay que poder colocar.
@@ -142,7 +161,7 @@ impl Offsets {
             let query = find_query(image);
             (packs.join().unwrap_or(None), query)
         });
-        Self { revision: REVISION, stamp: image.stamp, packs, query, name: find_name(image), bounds: find_bounds(image), hands: find_hands(image), items: find_items(image), held: find_held(image), tags: find_tags(image), poses: find_poses(image), attack: find_attack(image), sound: find_sound(image) }
+        Self { revision: REVISION, stamp: image.stamp, packs, query, name: find_name(image), bounds: find_bounds(image), hands: find_hands(image), items: find_items(image), held: find_held(image), tags: find_tags(image), poses: find_poses(image), attack: find_attack(image), sound: find_sound(image), outline: find_outline(image) }
     }
 
     fn complete(&self) -> bool {
@@ -164,6 +183,7 @@ impl Offsets {
             ("ahorro con mucha gente", self.poses.as_ref().is_some_and(|p| p.crowd.is_some())),
             ("golpes al instante", self.attack.is_some()),
             ("quitar el sonido normal de los golpes", self.sound.is_some()),
+            ("borde del bloque", self.outline.is_some()),
         ];
         all.into_iter().filter(|a| !a.1).map(|a| a.0).collect()
     }
@@ -180,6 +200,7 @@ impl Offsets {
         self.tags = self.tags.or(old.tags);
         self.attack = self.attack.or(old.attack);
         self.sound = self.sound.or(old.sound);
+        self.outline = self.outline.take().or(old.outline);
         match (&mut self.poses, old.poses) {
             (Some(new), Some(old)) => new.crowd = new.crowd.take().or(old.crowd),
             (new, old) => *new = new.take().or(old),
@@ -394,10 +415,10 @@ fn find_held(image: &Image) -> Option<Held> {
     let mut found = ours.iter().filter(|c| c.0 > site).filter_map(|right| {
         let inside = calls(&image.function(right.1)?);
         let has = |to: u32| inside.iter().any(|c| c.1 == to);
-        left.iter().find(|[asks, draws]| has(asks.1) && has(draws.1)).map(|[_, draws]| [right.0, draws.0])
+        left.iter().find(|[asks, draws]| has(asks.1) && has(draws.1)).map(|[_, draws]| Held { calls: [right.0, draws.0], flat: right.1 })
     });
     let one = found.next()?;
-    found.next().is_none().then_some(Held { calls: one })
+    found.next().is_none().then_some(one)
 }
 
 /// Función que ejecuta una consulta de animación: se registra con su nombre y,
@@ -642,6 +663,43 @@ fn find_sound(image: &Image) -> Option<u32> {
     Some(one)
 }
 
+/// Quien dibuja el borde del bloque apunta veinticuatro puntos (los dos de cada
+/// arista) o doce cuadrados, según los gráficos, y lo pinta de negro de una vez.
+fn find_outline(image: &Image) -> Option<Outline> {
+    // mov byte [color+10h],1 ; mov byte [rbp+x],0 ; add rsi,material
+    const INK: &[u8] = b"\x0F\x11\x00\xC6\x40\x10\x01\xC6\x85";
+    let number = |b: &[u8]| Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?));
+    let mut found = Vec::new();
+    for at in image.find_code(INK) {
+        let Some(f) = image.function(at).filter(|f| f.end - f.start < 0x2000) else { continue };
+        let code = image.instructions(&f);
+        let calls: Vec<(u32, u32)> = code.iter().filter(|(_, i, _)| i.is_call_rel()).filter_map(|(rva, i, b)| Some((*rva, scan::target(*rva, i, b)?))).collect();
+        let times = |n: usize| calls.iter().map(|c| c.1).find(|to| calls.iter().filter(|c| c.1 == *to).count() == n);
+        let (Some(vertex), Some(_)) = (times(24), times(12)) else { continue };
+        let Some(draw) = calls.iter().map(|c| c.0).find(|c| *c > at) else { continue };
+        let bytes = image.up_to(f.start, (f.end - f.start) as usize);
+        let after = |shape: &[u8]| bytes.windows(shape.len()).position(|w| w == shape).map(|p| &bytes[p + shape.len()..]);
+        // mov rax,[pantalla+color] ; movups xmm0,[negro]
+        let ink = image.bytes(at - 11, 7)?;
+        if ink[..2] != [0x48, 0x8B] || ink[4..] != [0x0F, 0x10, 0x05] {
+            continue;
+        }
+        // movsd xmm0,[rsi+cámara] ; xorps
+        let camera = bytes.windows(10).find(|w| w[..4] == [0xF2, 0x0F, 0x10, 0x86] && w[8..] == [0x0F, 0x57]).and_then(|w| number(&w[4..]));
+        // mov rax,[r14+x] ; movss xmm0,[rax+z] ; movsd xmm2,[rax+x]
+        let eyes = bytes.windows(17).find(|w| w[..3] == [0x49, 0x8B, 0x86] && w[7..11] == [0xF3, 0x0F, 0x10, 0x40] && w[12..16] == [0xF2, 0x0F, 0x10, 0x50] && w[11] == w[16] + 8);
+        // Aquí dentro está escrito lo mismo que hace quien empieza un dibujo:
+        // mov byte [puntos+8],líneas ; mov byte [puntos+x],0 ; mov word [puntos+y],1
+        let start = after(b"\xC6\x43\x08\x04\xC6\x83").filter(|b| b.len() > 14 && b[4..8] == [0, 0x66, 0xC7, 0x83] && b[12..14] == [1, 0]);
+        let (Some(camera), Some(eyes), Some(start)) = (camera, eyes, start) else { continue };
+        let shape = [&[0x88, 0x5E, 0x08, 0xC6, 0x86][..], &start[..4], &[0, 0xC6, 0x86], &start[8..12], &[1]].concat();
+        let [begin] = image.find_code(&shape)[..] else { continue };
+        found.push(Outline { make: f.start, draw, begin: image.function(begin)?.start, vertex, color: u32::from(ink[3]), camera, eyes: [number(&eyes[3..])?, u32::from(eyes[16])] });
+    }
+    let [one] = &found[..] else { return None };
+    Some(one.clone())
+}
+
 /// `query.get_name` responde con la huella que guarda la entidad:
 /// `mov rax,[rdx+entidad]`, `test`, `je`, `mov rcx,[rax+x]`.
 fn find_name(image: &Image) -> Option<u32> {
@@ -680,6 +738,7 @@ mod tests {
         assert!(found.poses.as_ref().is_some_and(|p| p.crowd.is_some()), "no se encontró cómo se dibuja a muchos de una vez");
         assert!(found.attack.is_some(), "no se encontró con qué ataca un jugador");
         assert!(found.sound.is_some(), "no se encontró por dónde pasan los sonidos");
+        assert!(found.outline.is_some(), "no se encontró el borde del bloque");
         assert!(found.complete());
 
         // Como lo deja otro LeX: lo que gira los objetos llama a otro sitio, y lo

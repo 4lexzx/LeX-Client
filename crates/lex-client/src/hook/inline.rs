@@ -96,6 +96,26 @@ pub fn near_block(origin: usize) -> Option<*mut u8> {
     slot_near(origin)
 }
 
+/// Cambia una sola llamada del juego por la nuestra, y apunta en `real` a dónde iba.
+///
+/// # Safety
+/// `call` tiene que ser una llamada del juego y `ours`, una función como la suya.
+pub unsafe fn divert(call: usize, ours: usize, real: &Original) -> Option<()> {
+    unsafe {
+        let old: [u8; 5] = crate::game::memory::read(call)?;
+        if old[0] != 0xE8 {
+            return None;
+        }
+        real.set((call as i64 + 5 + i64::from(i32::from_le_bytes(old[1..].try_into().ok()?))) as usize as *const ());
+        // No llega hasta aquí de un salto: pasa por un sitio cercano.
+        let near = near_block(call)?;
+        let code = absolute_jump(ours);
+        std::ptr::copy_nonoverlapping(code.as_ptr(), near, code.len());
+        let to = i32::try_from(near as i64 - (call as i64 + 5)).ok()?;
+        patch((call + 1) as *mut u8, &to.to_le_bytes()).ok()
+    }
+}
+
 fn absolute_jump(to: usize) -> [u8; 14] {
     let mut code = [0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     code[6..].copy_from_slice(&(to as u64).to_le_bytes());

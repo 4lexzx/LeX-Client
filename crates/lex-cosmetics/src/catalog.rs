@@ -3,19 +3,25 @@
 
 use std::sync::LazyLock;
 
+use crate::arms::{self, DIAMOND, Design, Tool};
 use crate::forge::{Thing, surnamed};
-use crate::model::{Model, Sheet};
+use crate::model::{Model, Picture, Sheet};
+use crate::path::TRAIL;
 use crate::pets::{self, Pet};
 use crate::sparks::{self, Spark};
-use crate::{auras, capes, gear, heads, wings};
+use crate::{auras, capes, gear, hands, heads, torso, wings};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Slot {
     Cape,
     Wings,
-    Pet,
-    Head,
+    /// Lo que va a la espalda, a la cadera o hace de cola.
     Body,
+    /// Armaduras, hombreras, bufandas y cinturones.
+    Torso,
+    Head,
+    Hands,
+    Pet,
     Aura,
     /// Lo que dejas al pasar.
     Trail,
@@ -23,10 +29,47 @@ pub enum Slot {
     Hit,
     Kill,
     Death,
+    /// Cómo se ve lo que llevas en la mano.
+    Arm(Tool),
 }
 
 impl Slot {
-    pub const ALL: [Slot; 10] = [Slot::Cape, Slot::Wings, Slot::Pet, Slot::Head, Slot::Body, Slot::Aura, Slot::Trail, Slot::Hit, Slot::Kill, Slot::Death];
+    pub const ALL: [Slot; 18] = [
+        Slot::Cape,
+        Slot::Wings,
+        Slot::Body,
+        Slot::Torso,
+        Slot::Head,
+        Slot::Hands,
+        Slot::Pet,
+        Slot::Aura,
+        Slot::Trail,
+        Slot::Hit,
+        Slot::Kill,
+        Slot::Death,
+        Slot::Arm(Tool::Sword),
+        Slot::Arm(Tool::Pickaxe),
+        Slot::Arm(Tool::Axe),
+        Slot::Arm(Tool::Shovel),
+        Slot::Arm(Tool::Hoe),
+        Slot::Arm(Tool::Bow),
+    ];
+    /// Como se enseñan: las armas van todas en el mismo sitio.
+    pub const TABS: [Slot; 13] = [
+        Slot::Cape,
+        Slot::Wings,
+        Slot::Body,
+        Slot::Torso,
+        Slot::Head,
+        Slot::Hands,
+        Slot::Arm(Tool::Sword),
+        Slot::Pet,
+        Slot::Aura,
+        Slot::Trail,
+        Slot::Hit,
+        Slot::Kill,
+        Slot::Death,
+    ];
     /// Con la que se guarda lo elegido.
     pub fn key(self) -> &'static str {
         match self {
@@ -35,11 +78,14 @@ impl Slot {
             Slot::Pet => "pet",
             Slot::Head => "head",
             Slot::Body => "body",
+            Slot::Torso => "torso",
+            Slot::Hands => "hands",
             Slot::Aura => "aura",
             Slot::Trail => "trail",
             Slot::Hit => "hit",
             Slot::Kill => "kill",
             Slot::Death => "death",
+            Slot::Arm(t) => t.key(),
         }
     }
     pub fn name(self) -> &'static str {
@@ -48,13 +94,27 @@ impl Slot {
             Slot::Wings => "Alas",
             Slot::Pet => "Mascotas",
             Slot::Head => "Cabeza",
-            Slot::Body => "Cuerpo",
+            Slot::Body => "Espalda",
+            Slot::Torso => "Torso",
+            Slot::Hands => "Manos",
             Slot::Aura => "Auras",
             Slot::Trail => "Estelas",
             Slot::Hit => "Golpes",
             Slot::Kill => "Bajas",
             Slot::Death => "Muertes",
+            Slot::Arm(t) => t.name(),
         }
+    }
+    /// En qué sitio de [`Slot::TABS`] se enseña, y cómo se llama ese sitio.
+    pub fn tab(self) -> Slot {
+        if let Slot::Arm(_) = self { Slot::Arm(Tool::Sword) } else { self }
+    }
+    pub fn title(self) -> &'static str {
+        if let Slot::Arm(_) = self { "Armas" } else { self.name() }
+    }
+    /// La herramienta que cambia de aspecto, si es de eso.
+    pub fn tool(self) -> Option<Tool> {
+        if let Slot::Arm(t) = self { Some(t) } else { None }
     }
     pub fn index(self) -> usize {
         Slot::ALL.iter().position(|s| *s == self).unwrap_or(0)
@@ -73,6 +133,7 @@ enum Make {
     Model { model: fn() -> Model, density: f32 },
     Pet(&'static Pet),
     Spark(&'static Spark),
+    Arm(&'static Design),
 }
 
 pub struct Item {
@@ -89,13 +150,43 @@ pub struct Item {
 pub struct Built {
     pub model: Model,
     pub sheet: Sheet,
+    /// Sus dibujos de luz.
+    pub lights: Vec<Picture>,
     /// Dibujos por segundo.
     pub fps: f32,
     /// Quién es, si es una mascota.
     pub pet: Option<&'static Pet>,
+    /// Lo que salta al pegar con ella, si es un arma.
+    pub hit: Option<&'static Spark>,
+}
+
+impl Built {
+    pub fn new(model: Model, sheet: Sheet, fps: f32) -> Built {
+        let lights = model.shine();
+        Built { model, sheet, lights, fps, pet: None, hit: None }
+    }
+}
+
+/// Un arma suelta, para su tarjeta: con todos sus dibujos, o con uno.
+fn loose(model: Model, frames: usize, fps: f32) -> Built {
+    let sheet = model.paint(arms::DENSITY, frames);
+    Built::new(model, sheet, fps)
+}
+/// Un juego de armas entero, en una sola tarjeta.
+pub fn emblem(set: usize, live: bool) -> Option<Built> {
+    let d = &arms::SETS.get(set)?[0];
+    Some(loose(arms::emblem(set), if live { d.moments() } else { 1 }, d.fps))
 }
 
 impl Item {
+    /// Cómo se ve en su tarjeta: las armas, sueltas.
+    pub fn card(&self, live: bool) -> Built {
+        match self.arm() {
+            Some(d) => loose(arms::icon(d.whole(DIAMOND)), if live { d.moments() } else { 1 }, d.fps),
+            None if live => self.build(),
+            None => self.still(),
+        }
+    }
     /// Unas alas de las pequeñas.
     pub fn small(&self) -> bool {
         self.id.starts_with("wings-mini-")
@@ -114,6 +205,8 @@ impl Item {
                 let model = match self.slot {
                     Slot::Head => surnamed(model(), "Cab"),
                     Slot::Body => surnamed(model(), "Cue"),
+                    Slot::Torso => surnamed(model(), "Tor"),
+                    Slot::Hands => surnamed(model(), "Man"),
                     _ => model(),
                 };
                 let sheet = model.paint(density, frames);
@@ -125,12 +218,18 @@ impl Item {
                 (model, sheet, Some(p))
             }
             Make::Spark(s) => {
-                let model = Model { sparks: Some(s), ..Model::new() };
+                let model = Model { sparks: Some(s), ..s.light.map_or_else(Model::new, |light| light()) };
                 let sheet = model.paint(1.0, 1);
                 (model, sheet, None)
             }
+            Make::Arm(d) => {
+                let model = arms::held(d.tool, d.whole(DIAMOND));
+                let sheet = model.paint(arms::DENSITY, frames.min(d.moments()));
+                (model, sheet, None)
+            }
         };
-        Built { model, sheet, fps: self.fps, pet }
+        let hit = self.arm().and_then(|d| sparks::HITS.iter().find(|s| s.id == d.hit));
+        Built { pet, hit, ..Built::new(model, sheet, self.fps) }
     }
     /// Quién es, si es una mascota.
     pub fn pet(&self) -> Option<&'static Pet> {
@@ -145,30 +244,41 @@ impl Item {
     pub fn spark(&self) -> Option<&'static Spark> {
         if let Make::Spark(s) = self.make { Some(s) } else { None }
     }
+    /// El diseño, si es de un arma.
+    pub fn arm(&self) -> Option<&'static Design> {
+        if let Make::Arm(d) = self.make { Some(d) } else { None }
+    }
     /// Nombre corto para los archivos del juego, sin guiones: serían restas.
     pub fn key(&self) -> String {
         self.id.replace('-', "_")
     }
-    /// Todas las de su ranura comparten modelo.
+    /// Comparte el modelo con las primeras de su ranura.
     pub fn shares_model(&self) -> bool {
         matches!(self.make, Make::Cape(_))
     }
 }
 
 static ITEMS: LazyLock<Vec<Vec<Item>>> = LazyLock::new(|| {
-    let capes = capes::ALL.iter().enumerate().map(|(i, c)| Item { id: c.id, name: c.name, slot: Slot::Cape, frames: c.frames, fps: c.fps, make: Make::Cape(i) }).collect();
+    let mut capes: Vec<Item> = capes::ALL.iter().enumerate().map(|(i, c)| Item { id: c.id, name: c.name, slot: Slot::Cape, frames: c.frames, fps: c.fps, make: Make::Cape(i) }).collect();
     let wings = wings::ALL.iter().map(|w| Item { id: w.id, name: w.name, slot: Slot::Wings, frames: w.frames, fps: w.fps, make: Make::Model { model: w.model, density: wings::DENSITY } }).collect();
     let pets = pets::all().map(|p| Item { id: p.id, name: p.name, slot: Slot::Pet, frames: p.frames, fps: p.fps, make: Make::Pet(p) }).collect();
     let worn = |slot, all: &'static [Thing]| all.iter().map(|t| Item { id: t.id, name: t.name, slot, frames: t.frames, fps: t.fps, make: Make::Model { model: t.model, density: t.density } }).collect::<Vec<Item>>();
+    capes.extend(worn(Slot::Cape, &capes::RELIEF));
     let auras = auras::ALL.iter().map(|a| Item { id: a.id, name: a.name, slot: Slot::Aura, frames: a.frames, fps: a.fps, make: Make::Model { model: a.model, density: a.density } }).collect();
     let sparks = |slot: Slot, all: &'static [Spark]| all.iter().map(|s| Item { id: s.id, name: s.name, slot, frames: 1, fps: 1.0, make: Make::Spark(s) }).collect();
-    vec![capes, wings, pets, worn(Slot::Head, &heads::ALL), worn(Slot::Body, &gear::ALL), auras, sparks(Slot::Trail, sparks::TRAILS), sparks(Slot::Hit, sparks::HITS), sparks(Slot::Kill, sparks::KILLS), sparks(Slot::Death, sparks::DEATHS)]
+    let mut all = vec![capes, wings, worn(Slot::Body, &gear::ALL), worn(Slot::Torso, &torso::ALL), worn(Slot::Head, &heads::ALL), worn(Slot::Hands, &hands::ALL), pets, auras, sparks(Slot::Trail, sparks::TRAILS), sparks(Slot::Hit, sparks::HITS), sparks(Slot::Kill, sparks::KILLS), sparks(Slot::Death, sparks::DEATHS)];
+    all.extend(Tool::ALL.map(|t| arms::of(t).map(|d| Item { id: d.id, name: d.name, slot: Slot::Arm(t), frames: d.frames, fps: d.fps, make: Make::Arm(d) }).collect()));
+    all
 });
 
 /// Lo que comparten todas las de una ranura: lo que vale al principio, y lo que
 /// se calcula en cada fotograma si llevas alguna.
 pub fn start(slot: Slot) -> Vec<String> {
-    if slot == Slot::Aura { auras::start() } else { Vec::new() }
+    match slot {
+        Slot::Aura => auras::start(),
+        Slot::Trail => vec![TRAIL.start()],
+        _ => Vec::new(),
+    }
 }
 pub fn each_frame(slot: Slot) -> Vec<String> {
     if slot == Slot::Aura { auras::each_frame() } else { Vec::new() }
@@ -239,12 +349,12 @@ pub fn stamp() -> u32 {
     h % 16_000_000
 }
 
-/// Qué dibujo toca ahora, contando todos los de su ranura seguidos.
+/// Qué dibujo de su animación toca ahora y, en centenas, cuántos son: van todos en un solo
+/// archivo, uno debajo de otro.
 pub fn picture(slot: Slot, index: usize, time: f32) -> usize {
-    let items = of(slot);
-    let Some(item) = items.get(index) else { return 0 };
-    let start: usize = items[..index].iter().map(|i| i.frames).sum();
-    start + (time.max(0.0) * item.fps) as usize % item.frames.max(1)
+    let Some(item) = of(slot).get(index) else { return 0 };
+    let all = item.frames.clamp(1, 99);
+    all * 100 + (time.max(0.0) * item.fps) as usize % all
 }
 
 #[cfg(test)]
@@ -257,20 +367,30 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for slot in Slot::ALL {
             assert!(!of(slot).is_empty(), "{slot:?}");
-            let mut next = 0;
             for (i, item) in of(slot).iter().enumerate() {
                 assert!(seen.insert(item.id), "repetido: {}", item.id);
                 assert_eq!(find(slot, item.id), Some(i));
-                assert_eq!(picture(slot, i, 0.0), next);
-                next += item.frames;
-                assert_eq!(picture(slot, i, 1e4) < next, true);
+                assert_eq!(picture(slot, i, 0.0), item.frames.max(1) * 100, "{}", item.id);
+                assert!(picture(slot, i, 1e4) % 100 < item.frames.max(1));
             }
+        }
+    }
+
+    /// Todas las ranuras se enseñan en algún sitio, y cada arma tiene su golpe.
+    #[test]
+    fn everything_has_its_place() {
+        for (i, slot) in Slot::ALL.into_iter().enumerate() {
+            assert_eq!(slot.index(), i);
+            assert!(Slot::TABS.contains(&slot.tab()), "{slot:?}");
+        }
+        for d in arms::SETS.iter().flatten().chain(&arms::BLADES) {
+            assert!(find(Slot::Hit, d.hit).is_some(), "{}", d.hit);
         }
     }
 
     /// El juego mueve los huesos por su nombre: lo que se lleva a la vez no puede
     /// compartirlos, dentro de cada cosa no puede haber dos iguales, y todos
-    /// cuelgan de uno que existe.
+    /// cuelgan de uno que existe. Armas solo hay una en la mano.
     #[test]
     fn nothing_moves_the_bones_of_another() {
         use std::collections::{HashMap, HashSet};
@@ -282,8 +402,8 @@ mod tests {
                     let (name, up) = (b.name.to_lowercase(), b.parent.to_lowercase());
                     assert!(up.is_empty() || mine.contains(&up) || SKELETON.iter().any(|s| s.0 == b.parent), "{}: {name} cuelga de {up}, que no está", item.id);
                     assert!(mine.insert(name.clone()), "{}: dos huesos {name}", item.id);
-                    let other = *whose.entry(name.clone()).or_insert(slot);
-                    assert_eq!(other, slot, "{}: el hueso {name} también es de otra ranura", item.id);
+                    let other = *whose.entry(name.clone()).or_insert(slot.tab());
+                    assert_eq!(other, slot.tab(), "{}: el hueso {name} también es de otra ranura", item.id);
                 }
             }
         }

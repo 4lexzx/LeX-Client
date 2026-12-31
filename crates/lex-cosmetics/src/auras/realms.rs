@@ -243,7 +243,7 @@ pub fn runes() -> Model {
 // --- galaxia ---
 
 /// Una bola de cubos.
-fn globe(b: &mut Bone, r: f32, paint: &Paint) {
+pub(super) fn globe(b: &mut Bone, r: f32, paint: &Paint) {
     b.block([0.0; 3], [r * 1.62; 3], paint);
     b.block([0.0; 3], [r * 2.04, r * 1.26, r * 1.26], paint);
     b.block([0.0; 3], [r * 1.26, r * 2.04, r * 1.26], paint);

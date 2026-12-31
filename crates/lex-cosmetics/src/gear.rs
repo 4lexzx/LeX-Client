@@ -1,5 +1,4 @@
-//! Lo del cuerpo: armas a la espalda, mochilas, colas, patas, cadenas y
-//! hombreras. Todo va por fuera de la armadura, deja sitio a la capa (con ella
+//! Lo de la espalda y la cintura: armas, estandartes, mochilas, colas y patas. Todo va por fuera de la armadura, deja sitio a la capa (con ella
 //! puesta se recuesta encima, se aparta o pasa a la cadera) y no choca con las alas.
 
 use crate::forge::*;
@@ -10,9 +9,14 @@ use crate::paint::*;
 use crate::rite::*;
 
 mod blades;
-mod iron;
+mod east;
+mod hammer;
+pub(crate) mod iron;
+mod legends;
 mod packs;
 mod tails;
+
+pub(crate) use east::tomoe;
 
 /// Píxeles por unidad: el grano de las mascotas.
 const GRAIN: f32 = 4.0;
@@ -33,7 +37,7 @@ fn own(i: usize) -> M {
     C.own(i)
 }
 /// Una cosa si llevas capa, y otra si no.
-fn caped(yes: impl Into<M>, no: impl Into<M>) -> M {
+pub(crate) fn caped(yes: impl Into<M>, no: impl Into<M>) -> M {
     pick(raw("(variable.lex_i0 ?? 0) > 0"), yes, no)
 }
 /// Lo mismo, con las alas.
@@ -43,7 +47,7 @@ fn winged(yes: impl Into<M>, no: impl Into<M>) -> M {
 
 /// 1 con capa o con alas: lo largo deja entonces la espalda libre y pasa a la
 /// cadera.
-fn laden() -> M {
+pub(crate) fn laden() -> M {
     pick(raw("(variable.lex_i0 ?? 0) + (variable.lex_i1 ?? 0) > 0"), 1.0, 0.0)
 }
 
@@ -59,6 +63,11 @@ fn slung(m: &mut Model, center: V3, leans: bool, turn: M, shift: [M; 3]) {
     b.rotates("", "", turn + trail(2) * 0.22 + step(0.0) * go() * 1.3 + sin(life() * 53.0) * 0.6);
     let [x, y, z] = shift;
     b.moves(x, y, z);
+}
+/// Lo que pesa va encima de la capa y la aprieta: sus primeras `strips` tiras se quedan
+/// debajo, y solo vuela lo que asoma.
+fn presses(m: &mut Model, strips: usize) {
+    m.before.push(format!("variable.lex_pesa = {strips};"));
 }
 /// El giro que lleva dos direcciones, perpendiculares entre sí, a otras dos.
 fn swing(from: [V3; 2], to: [V3; 2]) -> V3 {
@@ -148,22 +157,63 @@ fn link(bone: &mut Bone, a: V3, b: V3, flat: bool, wide: f32, ink: impl Fn(f32) 
     });
 }
 
+/// La estela de algo que da vueltas, pegada a ello: vetas de luz que se quedan atrás, más
+/// largas cuanto más cerca de la punta. `from`: en qué ángulo está cada hoja en reposo
+/// (grados, de frente); `long`: cuántos ocupa la estela y hacia dónde; `much`: lo que se ve.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trailing(m: &mut Model, name: &str, parent: &str, center: V3, radius: [f32; 2], from: &[f32], long: f32, r: Ramp, much: M) {
+    let b = m.bone(name, parent, center);
+    b.scales(pick(below(0.03, &much), 0.72 + min(much, 1.0) * 0.28, 0.001));
+    let ([near, far], from) = (radius, from.to_vec());
+    crate::hands::sheet(b, center, [0.0; 3], [far, far], 0.14, move |[x, y], _| {
+        let d = x.hypot(y);
+        if !(near..far).contains(&d) {
+            return CLEAR;
+        }
+        let at = y.atan2(x).to_degrees();
+        let back = from.iter().map(|f| ((at - f) * long.signum()).rem_euclid(360.0)).fold(360.0, f32::min) / long.abs();
+        let v = (d - near) / (far - near);
+        // Cada veta acaba donde le toca, y las de fuera llegan más lejos.
+        let lane = (d * 2.6).floor() as i32;
+        let end = (0.24 + v * 0.76) * (0.62 + chance(lane, 3, 17) * 0.38);
+        if back > end || (back > end * 0.55 && chance(lane, (back * 60.0) as i32, 23) > 1.5 - back / end) {
+            CLEAR
+        } else {
+            r.glow(0.4 + v.powi(2) * 0.5 + (1.0 - back / end) * 0.22 + (chance(lane, 5, 9) - 0.5) * 0.16)
+        }
+    });
+}
+
 macro_rules! gear {
     ($id:literal, $name:literal, $frames:literal, $make:expr) => {
-        Thing { id: $id, name: $name, model: $make, frames: $frames, fps: if $frames > 12 { 14.0 } else { 10.0 }, density: GRAIN }
+        gear!($id, $name, $frames, $make, GRAIN)
+    };
+    ($id:literal, $name:literal, $frames:literal, $make:expr, $density:expr) => {
+        Thing { id: $id, name: $name, model: $make, frames: $frames, fps: if $frames > 12 { 14.0 } else { 10.0 }, density: $density }
     };
 }
 
-pub static ALL: [Thing; 11] = [
+pub static ALL: [Thing; 22] = [
     gear!("body-katana", "Katana", 1, blades::katana),
     gear!("body-swords", "Dos espadas", 1, blades::swords),
     gear!("body-scythe", "Guadaña", 1, blades::scythe),
+    gear!("body-cleaver", "Espadón de verdugo", 1, legends::cleaver, 6.0),
+    gear!("body-guandao", "Alabarda del dragón", 1, east::guandao),
+    gear!("body-banners", "Estandartes de guerra", 1, east::banners),
+    gear!("body-scroll", "Pergamino sellado", 1, east::scroll),
+    gear!("body-shuriken", "Shuriken gigante", 1, east::windmill, 6.0),
+    gear!("body-umbrella", "Sombrilla de papel", 1, east::umbrella),
+    gear!("body-lanterns", "Farolillos chinos", 1, east::lanterns),
+    gear!("body-gourd", "Calabaza de arena", 8, legends::gourd),
+    gear!("body-orbs", "Orbes negros", 1, legends::orbs),
+    gear!("body-tentacles", "Tentáculos carmesí", 1, legends::tentacles),
+    gear!("body-shield", "Escudo de héroe", 1, legends::shield, 8.0),
+    gear!("body-hammer", "Martillo del trueno", 1, hammer::hammer, 8.0),
+    gear!("body-bow", "Arco y flechas", 1, legends::bow),
+    gear!("body-lightstaff", "Bastón de luz", 1, legends::lightstaff),
     gear!("body-blackhole", "Mochila agujero negro", 1, packs::black_hole),
     gear!("body-jetpack", "Mochila propulsora", 8, packs::jetpack),
     gear!("body-spider", "Patas de araña", 1, tails::spider),
     gear!("body-demontail", "Cola de demonio", 1, tails::demon),
     gear!("body-dragontail", "Cola de dragón", 1, tails::dragon),
-    gear!("body-skullbelt", "Cinturón de calaveras", 1, iron::belt),
-    gear!("body-chains", "Cadenas", 1, iron::chains),
-    gear!("body-spikes", "Hombreras con pinchos", 1, iron::pauldrons),
 ];

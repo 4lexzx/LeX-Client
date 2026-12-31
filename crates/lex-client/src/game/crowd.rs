@@ -232,6 +232,9 @@ fn distance(eye: [f32; 3], space: [f32; 6]) -> f32 {
 pub fn me(actor: usize) {
     ME.store(actor, Ordering::Relaxed);
 }
+pub fn is_me(actor: usize) -> bool {
+    actor != 0 && actor == ME.load(Ordering::Relaxed)
+}
 
 /// Lo enciende o lo apaga. Mientras no se encienda, el juego no se toca.
 pub fn enable(on: bool) {
@@ -436,23 +439,6 @@ unsafe extern "system" fn early(script: usize, given: usize) -> usize {
     }
 }
 
-/// Cambia una sola llamada del juego por la nuestra.
-unsafe fn divert(call: usize, ours: usize, real: &Original) -> Option<()> {
-    unsafe {
-        let old: [u8; 5] = super::memory::read(call)?;
-        if old[0] != 0xE8 {
-            return None;
-        }
-        real.set((call as i64 + 5 + i64::from(i32::from_le_bytes(old[1..].try_into().ok()?))) as usize as *const ());
-        // No llega hasta aquí de un salto: pasa por un sitio cercano.
-        let near = inline::near_block(call)?;
-        std::ptr::copy_nonoverlapping([0xFF, 0x25, 0, 0, 0, 0].as_ptr(), near, 6);
-        near.add(6).cast::<usize>().write_unaligned(ours);
-        let to = i32::try_from(near as i64 - (call as i64 + 5)).ok()?;
-        inline::patch((call + 1) as *mut u8, &to.to_le_bytes()).ok()
-    }
-}
-
 fn hook_all(base: usize, p: &Poses) {
     *AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(At { body: p.body as usize, menu: p.menu as usize, last: p.last as usize, frame: base + p.frame as usize, many: p.crowd.clone() });
     let hook = |at: u32, ours: *const (), real: &Original| unsafe { inline::install((base + at as usize) as *const u8, ours, real) };
@@ -463,7 +449,7 @@ fn hook_all(base: usize, p: &Poses) {
     }
     let Some(c) = &p.crowd else { return warning!("multitudes ligeras: no se encontró cómo se dibuja a muchos") };
     // Aquí también lo último es quien decide.
-    let done = unsafe { divert(base + c.before as usize, early as *const () as usize, &EARLY) }.is_some() && hook(c.pose, pose as *const (), &POSE).and_then(|()| hook(c.draw, draw_many as *const (), &MANY)).is_ok();
+    let done = unsafe { inline::divert(base + c.before as usize, early as *const () as usize, &EARLY) }.is_some() && hook(c.pose, pose as *const (), &POSE).and_then(|()| hook(c.draw, draw_many as *const (), &MANY)).is_ok();
     if done { info!("multitudes ligeras: de una vez") } else { warning!("multitudes ligeras: de una vez no se pudo") }
 }
 

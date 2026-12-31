@@ -39,6 +39,16 @@ impl fmt::Display for M {
     }
 }
 /// Para los huesos: un cero no hace falta escribirlo.
+impl crate::model::Says for M {
+    fn says(self) -> String {
+        self.into()
+    }
+}
+impl crate::model::Says for &M {
+    fn says(self) -> String {
+        self.clone().into()
+    }
+}
 impl From<M> for String {
     fn from(m: M) -> String {
         if m.is_zero() { String::new() } else { m.to_string() }

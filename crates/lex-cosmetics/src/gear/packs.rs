@@ -116,6 +116,7 @@ pub fn jetpack() -> Model {
     m.before.push(C.set(2, arc(&c, 0.52, 0.62, 0.84, 0.95) * C.now()));
     // Lo que empuja contigo: subiendo mucho, corriendo algo, agachado nada.
     m.before.push(C.set(3, clamp(0.34 + min(pace(), 1.3) * 0.42 * (1.0 - sea()) + clamp(var("f") * -0.13, 0.0, 1.0) * air() + clamp(var("f") * 0.05, 0.0, 0.5) * air() + kick(0) * 0.9 + sea() * 0.35 - low() * 0.24, 0.06, 1.7)));
+    presses(&mut m, 6);
     straps(&mut m, INK);
     slung(&mut m, [0.0, 16.5, 4.0], true, M::N(0.0), [M::N(0.0), winged(-1.0, 0.0), M::N(0.0)]);
     let hull = brush(|s| {

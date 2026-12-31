@@ -1,8 +1,10 @@
 //! Los cosméticos de LeX: qué hay, cómo son, cómo se mueven y cómo se ven.
 
+pub mod arms;
 pub mod auras;
 pub mod body;
 pub mod capes;
+pub mod carve;
 pub mod catalog;
 pub mod craft;
 pub mod dance;
@@ -10,15 +12,19 @@ pub mod draw;
 pub mod forge;
 pub mod formula;
 pub mod gear;
+pub mod hands;
 pub mod heads;
+pub mod light;
 pub mod model;
 pub mod molang;
 pub mod motion;
 pub mod paint;
+pub mod path;
 pub mod pets;
 pub mod rite;
 pub mod sparks;
 pub mod stage;
+pub mod torso;
 pub mod wings;
 
 /// Reparte un trabajo entre varios hilos y lo devuelve en orden. Si ya se está

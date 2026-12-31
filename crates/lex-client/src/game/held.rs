@@ -4,12 +4,15 @@
 //! El arco, el escudo o el tridente siguen los huesos del jugador, y a esos los cambia
 //! el pack. A los demás les da el sitio el propio juego, con los mismos números que
 //! Java: justo antes de dibujarlos se cambian aquí su tamaño y su sitio.
+//!
+//! Y si es un arma con diseño, no se dibujan: ya está el modelo en su sitio, y el juego
+//! pondría los dos.
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::memory;
 use super::offsets::Held;
-use crate::hook::inline;
+use super::{hands, memory, weapons};
+use crate::hook::{Original, inline};
 use crate::{info, warning};
 
 type Matrix = [f32; 16];
@@ -21,7 +24,8 @@ type Draw = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, 
 /// otro lado.
 const REST: [f32; 3] = [0.56, -0.52, -0.72];
 
-static REAL: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+static REAL: [Original; 2] = [const { Original::new() }; 2];
+static FLAT: Original = Original::new();
 /// De cada mano: tamaño (cero, como venga), a la derecha, arriba y adelante.
 static HOW: [[AtomicU32; 4]; 2] = [const { [const { AtomicU32::new(0) }; 4] }; 2];
 
@@ -66,10 +70,22 @@ fn change(hand: usize, context: usize) -> Option<()> {
 
 unsafe extern "system" fn draw<const HAND: usize>(this: usize, context: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) -> usize {
     crate::log::guard("objeto en la mano", || change(HAND, context));
-    unsafe {
-        let real: Draw = std::mem::transmute(REAL[HAND].load(Ordering::Relaxed));
-        real(this, context, c, d, e, f, g, h)
+    unsafe { REAL[HAND].get::<Draw>()(this, context, c, d, e, f, g, h) }
+}
+
+/// Lo que hay en esa mano ya se ve con uno de nuestros modelos. `stack`: el objeto con lo que
+/// lleva encima; su ficha está un salto más allá.
+fn replaced(actor: usize, stack: usize) -> bool {
+    let item = || memory::read::<usize>(memory::read::<usize>(stack + 8)?).filter(|i| *i != 0);
+    crate::active() && item().and_then(hands::tool_at).is_some_and(|t| weapons::designed(actor, t))
+}
+
+/// Todo lo plano que alguien lleva en la mano pasa por aquí, con tus ojos o desde fuera.
+unsafe extern "system" fn flat(this: usize, context: usize, actor: usize, stack: usize, e: usize, f: usize, g: usize, h: usize) -> usize {
+    if crate::log::guard("arma del juego", || replaced(actor, stack)).unwrap_or(false) {
+        return 0;
     }
+    unsafe { FLAT.get::<Draw>()(this, context, actor, stack, e, f, g, h) }
 }
 
 /// Lo que se elige en el módulo, en bloques, para la derecha y la izquierda.
@@ -83,28 +99,13 @@ pub fn configure(hands: [Option<[f32; 4]>; 2]) {
 
 pub fn install(base: usize, held: &Held) {
     let ours = [draw::<0> as *const () as usize, draw::<1> as *const () as usize];
-    let done = held.calls.iter().zip(ours).enumerate().all(|(hand, (call, ours))| {
-        let call = base + *call as usize;
-        (|| {
-            let old: [u8; 5] = memory::read(call)?;
-            if old[0] != 0xE8 {
-                return None;
-            }
-            let real = (call as i64 + 5 + i64::from(i32::from_le_bytes(old[1..].try_into().ok()?))) as usize;
-            // Hasta lo nuestro no llega una llamada corta: pasa por un salto cercano.
-            let near = inline::near_block(call)?;
-            let mut code = vec![0xFF, 0x25, 0, 0, 0, 0];
-            code.extend((ours as u64).to_le_bytes());
-            unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), near, code.len()) };
-            REAL[hand].store(real, Ordering::Release);
-            let far = i32::try_from(near as i64 - (call as i64 + 5)).ok()?;
-            unsafe { inline::patch((call + 1) as *mut u8, &far.to_le_bytes()).ok() }
-        })()
-        .is_some()
-    });
+    let done = held.calls.iter().zip(ours).zip(&REAL).all(|((call, ours), real)| unsafe { inline::divert(base + *call as usize, ours, real) }.is_some());
     match done {
         true => info!("objeto en la mano: listo"),
         false => warning!("objeto en la mano: no se pudo poner"),
+    }
+    if let Err(e) = inline::install(base + held.flat as usize, flat as *const () as usize, &FLAT) {
+        warning!("el arma del juego se verá detrás de la tuya: {e}");
     }
 }
 
@@ -151,5 +152,6 @@ mod tests {
         assert_eq!(HOW[1].each_ref().map(|v| f32::from_bits(v.load(Ordering::Relaxed))), [0.0; 4]);
         configure([None, None]);
         assert!(change(0, 0).is_none() && stack(0).is_none());
+        assert!(!replaced(0, 0));
     }
 }

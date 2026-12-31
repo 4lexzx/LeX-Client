@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use egui::{Color32, ColorImage, Context, Event, Modifiers, PointerButton, pos2};
 use lex_core::config::Profiles;
 use lex_core::{Category, Config, Value};
+use lex_cosmetics::arms::Tool;
 use lex_cosmetics::catalog::{self, Slot};
 use lex_cosmetics::stage::Act;
 use lex_ui::closet::Dress;
@@ -69,9 +70,9 @@ fn drag(from: egui::Pos2, to: egui::Pos2) -> Vec<Event> {
     vec![Event::PointerMoved(from), press(from, true), Event::PointerMoved(to), press(to, false)]
 }
 
-/// Lo puesto, por ranuras; las que no se dicen, vacías.
-fn wear(items: &[Option<usize>]) -> [Option<usize>; lex_cosmetics::catalog::Slot::ALL.len()] {
-    std::array::from_fn(|i| items.get(i).copied().flatten())
+/// Lo puesto; las ranuras que no se dicen, vacías.
+fn wear(items: &[(Slot, usize)]) -> [Option<usize>; Slot::ALL.len()] {
+    Slot::ALL.map(|s| items.iter().find(|i| i.0 == s).map(|i| i.1))
 }
 
 fn main() {
@@ -115,7 +116,7 @@ fn main() {
         Check { name: "Ping", ok: None, detail: "Entra en un servidor para medirlo".into() },
     ];
     let skin = std::fs::read(r"C:\XboxGames\Minecraft for Windows\Content\data\skin_packs\vanilla\steve.png").ok().and_then(|b| lex_cosmetics::body::decode(&b)).map(|p| std::sync::Arc::new(lex_cosmetics::stage::Skin::new(p)));
-    let dress = Dress { worn: wear(&[Some(28), Some(11), Some(1)]), skin };
+    let dress = Dress { worn: wear(&[(Slot::Cape, 28), (Slot::Wings, 11), (Slot::Pet, 1)]), skin };
     let menu = |s: &mut Stage, name: &str, events: Vec<Event>, m: &mut Menu| {
         if want(name) {
             s.shot(name, events, |ui, kit, config| _ = m.show(ui, &mut Env { kit, config, data: &data, profiles: &profiles, checks: &checks, dress: &dress, in_game: true, launch: None }, 1.0));
@@ -139,7 +140,7 @@ fn main() {
     let open = index(&s, "FPS");
     menu(&mut s, "ajustes-lista", click(1430.0, 396.0), &mut at(Tab::Modules, Filter::All, open));
     // Se dibujan en otros hilos: hay que darles tiempo de verdad.
-    for (name, slot, act, compact) in [("cosmeticos-capas", Slot::Cape, Act::Still, false), ("cosmeticos-alas", Slot::Wings, Act::Run, false), ("cosmeticos-nadando", Slot::Wings, Act::Swim, true), ("cosmeticos-cabeza", Slot::Head, Act::Still, false), ("cosmeticos-cuerpo", Slot::Body, Act::Still, false)] {
+    for (name, slot, act, compact) in [("cosmeticos-capas", Slot::Cape, Act::Still, false), ("cosmeticos-alas", Slot::Wings, Act::Run, false), ("cosmeticos-nadando", Slot::Wings, Act::Swim, true), ("cosmeticos-cabeza", Slot::Head, Act::Still, false), ("cosmeticos-espalda", Slot::Body, Act::Still, false), ("cosmeticos-torso", Slot::Torso, Act::Still, false), ("cosmeticos-manos", Slot::Hands, Act::Still, false)] {
         if want(name) {
             let mut m = at(Tab::Cosmetics, Filter::All, None);
             (m.closet.slot, m.closet.act) = (slot, act);
@@ -155,11 +156,29 @@ fn main() {
     }
     for (name, slot, i) in [("cosmeticos-mascotas", Slot::Pet, 1), ("cosmeticos-cuervo", Slot::Pet, catalog::find(Slot::Pet, "pet-crow").unwrap_or(0)), ("cosmeticos-auras", Slot::Aura, 0), ("cosmeticos-estelas", Slot::Trail, 0), ("cosmeticos-golpes", Slot::Hit, 2), ("cosmeticos-bajas", Slot::Kill, 3), ("cosmeticos-muertes", Slot::Death, 0)] {
         if want(name) {
-            let mut dress = Dress { worn: wear(&[Some(28)]), skin: dress.skin.clone() };
+            let mut dress = Dress { worn: wear(&[(Slot::Cape, 28)]), skin: dress.skin.clone() };
             dress.worn[slot.index()] = Some(i);
             let mut m = at(Tab::Cosmetics, Filter::All, None);
             m.closet.turn_to(slot);
             for _ in 0..90 {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                let (kit, config, scale) = (&mut s.kit, &mut s.config, s.scale);
+                s.raster.frame(&s.ctx, s.size, vec![], None, scale, |ui| _ = m.show(ui, &mut Env { kit, config, data: &data, profiles: &profiles, checks: &checks, dress: &dress, in_game: true, launch: None }, 1.0));
+            }
+            s.shot(name, vec![], |ui, kit, config| _ = m.show(ui, &mut Env { kit, config, data: &data, profiles: &profiles, checks: &checks, dress: &dress, in_game: true, launch: None }, 1.0));
+        }
+    }
+    // Las armas: los juegos, y las de una herramienta.
+    for (name, tool, set) in [("cosmeticos-armas", None, 0), ("cosmeticos-espadas", Some(Tool::Sword), 4), ("cosmeticos-arcos", Some(Tool::Bow), 2)] {
+        if want(name) {
+            let mut dress = Dress { worn: wear(&[(Slot::Cape, 28)]), skin: dress.skin.clone() };
+            for t in Tool::ALL {
+                dress.worn[Slot::Arm(t).index()] = Some(set);
+            }
+            let mut m = at(Tab::Cosmetics, Filter::All, None);
+            m.closet.turn_to(Slot::Arm(Tool::Sword));
+            m.closet.tool = tool;
+            for _ in 0..126 {
                 std::thread::sleep(std::time::Duration::from_millis(16));
                 let (kit, config, scale) = (&mut s.kit, &mut s.config, s.scale);
                 s.raster.frame(&s.ctx, s.size, vec![], None, scale, |ui| _ = m.show(ui, &mut Env { kit, config, data: &data, profiles: &profiles, checks: &checks, dress: &dress, in_game: true, launch: None }, 1.0));
@@ -200,7 +219,7 @@ fn main() {
             }
             launch.skins.all.push(lex_ui::skins::Saved { name: name.into(), skin: std::sync::Arc::new(skin) });
         }
-        let dress = Dress { worn: wear(&[Some(11), Some(11), Some(1), Some(0), Some(0)]), skin: own };
+        let dress = Dress { worn: wear(&[(Slot::Cape, 11), (Slot::Wings, 11), (Slot::Pet, 1), (Slot::Head, 0), (Slot::Body, 0)]), skin: own };
         let full = std::mem::replace(&mut s.size, [1180, 740]);
         let back = std::mem::replace(&mut s.back, ColorImage::filled([1180, 740], Color32::BLACK));
         for (name, tab, state) in [

@@ -229,6 +229,24 @@ arts! {
     HAND "mano" 30 x 38 x 6 hand;
     CRACK "grieta" 60 x 60 x 4 crack;
     WINDOW "ventana" 46 x 26 x 2 window;
+    BITE "mordisco" 46 x 46 x 7 bite;
+    INK "tinta" 56 x 56 x 7 ink;
+    REAP "siega" 56 x 56 x 7 reap;
+    FLAKE "cristal" 47 x 47 x 6 flake;
+    HEX "hexagono" 47 x 47 x 6 hexagon;
+    CROSS "cruz" 41 x 61 x 5 cross;
+    PLUME "pluma" 9 x 15 x 4 plume;
+    SPIRAL "espiral" 47 x 47 x 8 spiral;
+    LAVA "lava" 28 x 28 x 4 lava;
+    LEAF "hoja" 13 x 13 x 8 leaf;
+    STROKE "brochazo" 44 x 20 x 4 stroke;
+    SEAL "sello" 15 x 15 x 1 seal;
+    WEB "telarana" 45 x 45 x 3 web;
+    SPIDER "arana" 17 x 11 x 4 spider;
+    GEAR "engranaje" 19 x 19 x 6 gear;
+    CARD "carta" 11 x 15 x 16 card;
+    SHURIKEN "estrella-ninja" 15 x 15 x 4 shuriken;
+    PAPER "papelito" 5 x 5 x 4 paper;
 }
 
 /// Nace redonda, crece y se va deshaciendo por arriba.
@@ -603,8 +621,9 @@ fn wave(p: &mut Px, f: usize) {
     });
 }
 /// Un tajo en media luna que cruza por el centro: entra, engorda y se va por la
-/// punta.
-fn slash(p: &mut Px, f: usize) {
+/// punta. `coat`: qué lleva en cada sitio, de 0 en el filo a 1 por dentro, con la vuelta,
+/// la distancia y el momento.
+fn cut(p: &mut Px, f: usize, coat: impl Fn(f32, f32, f32, f32) -> Rgba) {
     let t = f as f32 / 6.0;
     let (head, tail) = (-47.0 + 97.0 * ((t + 0.12) * 1.9).min(1.0), -47.0 + 90.0 * ((t - 0.3) * 1.42).clamp(0.0, 1.0));
     p.each(|q| {
@@ -616,9 +635,280 @@ fn slash(p: &mut Px, f: usize) {
         let fat = 12.5 * (along * PI * 0.96).sin().max(0.0).powf(0.75) * (1.0 - (a / 49.0).powi(2)).max(0.0).sqrt() * (1.0 - t * 0.35);
         let u = (38.0 - d) / fat.max(0.01);
         if !(0.0..1.0).contains(&u) { return CLEAR; }
+        coat(u, a, d, t)
+    });
+}
+fn slash(p: &mut Px, f: usize) {
+    cut(p, f, |u, a, d, t| {
         if u > 0.6 && cloud(a * 0.14, d * 0.5, 3) < 0.4 + t * 0.3 { return CLEAR; }
         match u { u if u < 0.34 => [255; 4], u if u < 0.58 => rgb(0xD5F1FF), u if u < 0.8 => rgb(0x86C8FF), _ => rgb(0x3D78E8) }
     });
+}
+/// Una pincelada: tinta negra con el filo rojo, que se seca por detrás.
+fn ink(p: &mut Px, f: usize) {
+    cut(p, f, |u, a, d, t| {
+        let hair = chance((d * 1.4) as i32, 2, 61) * 0.7 + cloud(a * 0.2, d * 0.9, 6) * 0.45;
+        if u > 0.3 && hair < 0.12 + u * 0.3 + t * 0.35 { return CLEAR; }
+        match u { u if u < 0.1 => rgb(0xFFE2D4), u if u < 0.26 => rgb(0xF2382C), u if u < 0.4 => rgb(0x9A1016), _ => rgb(if hair > 0.8 { 0x2E1A1E } else { 0x0C0608 }) }
+    });
+}
+/// La siega: el filo de una guadaña con almas colgando.
+fn reap(p: &mut Px, f: usize) {
+    cut(p, f, |u, a, d, t| {
+        let wisp = cloud(a * 0.17, d * 0.32 + t * 3.0, 9);
+        if u > 0.42 && wisp < 0.3 + u * 0.22 + t * 0.28 { return CLEAR; }
+        match u { u if u < 0.2 => rgb(0xF4FFE8), u if u < 0.42 => rgb(0x98FF9A), u if u < 0.7 => rgb(0x26D266), _ => rgb(0x0C6E3C) }
+    });
+}
+/// Dos filas de colmillos que se cierran, con el fuego detrás.
+fn bite(p: &mut Px, f: usize) {
+    let gap = [17.0, 13.0, 6.0, -1.0, -2.0, -2.0, -2.0][f];
+    let hot = [0.35, 0.7, 1.0, 1.0, 0.85, 0.6, 0.4][f];
+    p.each(|[x, y]| {
+        for (k, shift) in [(1.0f32, 0.0), (-1.0, 4.2)] {
+            let v = y * k - gap;
+            // Los dientes: los de los lados son los colmillos.
+            for i in -2i32..=2 {
+                let at = i as f32 * 8.4 + shift;
+                if at.abs() > 19.0 { continue; }
+                let long = if i.abs() == 1 { 16.5 } else { 12.0 } - at.abs() * 0.12;
+                let u = (v + 4.0) / long;
+                if !(0.0..1.0).contains(&u) { continue; }
+                let half = 3.9 * u.powf(0.75);
+                let off = x - at - (1.0 - u).powi(2) * at.signum() * -1.6;
+                if off.abs() < half {
+                    return if off.abs() > half - 0.9 { rgb(0x3E2A1C) } else { OLD.at(0.98 - u * 0.36 - if off > half * 0.3 { 0.24 } else { 0.0 }) };
+                }
+            }
+            // El fuego de las encías.
+            let base = v - 7.0;
+            if base > 0.0 && x.abs() < 21.0 - base * 0.5 {
+                let n = loopy(x * 0.32 + 9.0, v * 0.3 - f as f32 * 1.4, 7, 3) - base * 0.035 + (hot - 1.0) * 0.5;
+                if n > 0.3 { return FIRE.glow((0.3 + n * 0.75).min(0.98)); }
+            }
+        }
+        // El golpe, al cerrarse.
+        if f == 3 && y.abs() < 1.6 - x.abs() * 0.05 { return [255; 4]; }
+        CLEAR
+    });
+    if f > 4 { p.crumble((f as f32 - 4.0) * 0.32, 12); }
+}
+/// Un copo de cristal: crece brazo a brazo y se parte.
+fn flake(p: &mut Px, f: usize) {
+    let size = [8.0, 15.0, 20.5, 22.6, 22.6, 22.6][f];
+    p.each(|q| {
+        let l = len(q);
+        let turn = (q[1].atan2(q[0]) + PI / 2.0 + PI / 6.0).rem_euclid(PI / 3.0) - PI / 6.0;
+        let (along, across) = (l * turn.cos(), (l * turn.sin()).abs());
+        if along > size { return CLEAR; }
+        // Tres ramas por brazo, y un hexágono en medio.
+        let twig = [(8.0, 5.0), (15.0, 5.4)].iter().map(|(from, most)| if along > *from && across < *most * (size / 22.6) { (along - from - across * 1.1).abs() } else { 9.0 }).fold(9.0f32, f32::min);
+        let d = (across - 0.4).min(twig - 0.1).min((along - 4.6).abs());
+        match d { d if d < 0.4 => rgb(0xFFFFFF), d if d < 1.0 => rgb(0xAEE4FF), d if d < 1.8 => rgb(0x4FA8F0), d if d < 2.3 => rgb(0x2766C4), _ => CLEAR }
+    });
+    if f > 3 { p.crumble((f as f32 - 3.0) * 0.36, 5); }
+}
+/// Un hexágono de panal que se abre, del cian al violeta.
+fn hexagon(p: &mut Px, f: usize) {
+    let t = f as f32 / 5.0;
+    let size = [9.0, 16.0, 20.5, 22.3, 22.8, 23.0][f];
+    let far = |q: P2| (q[0].abs() * 0.866 + q[1].abs() * 0.5).max(q[1].abs());
+    p.each(|q| {
+        let h = far(q);
+        if h > size { return CLEAR; }
+        let color = mix(rgb(0x22E6FF), rgb(0xC23CFF), (0.5 + q[0] / 46.0 - q[1] / 60.0).clamp(0.0, 1.0));
+        let rim = size - h;
+        let fat = 3.4 - t * 2.2;
+        if rim < fat { return if rim < fat * 0.45 { [255; 4] } else { color }; }
+        // Las celdas de dentro, que se apagan desde el centro.
+        let s = 7.4;
+        let (u, v) = (q[0] / (s * 1.732), q[1] / (s * 1.5));
+        let cells = [[u.round(), v.round()], [(u - 0.5).round() + 0.5, (v - 0.5).round() + 0.5]];
+        let near = cells.map(|c| far([(q[1] - c[1] * s * 1.5 * 2.0 / 2.0) * 1.0, (q[0] - c[0] * s * 1.732)]));
+        let d = near[0].min(near[1]);
+        if h / size > t * 1.25 && d > s * 0.62 { faint(color, 0.9) } else { CLEAR }
+    });
+    if f > 3 { p.crumble((f as f32 - 3.0) * 0.36, 8); }
+}
+/// Una cruz de luz que se afina hasta apagarse.
+fn cross(p: &mut Px, f: usize) {
+    let k = [0.7, 1.0, 0.72, 0.42, 0.18][f];
+    p.each(|[x, y]| {
+        let up = 1.0 - (y - 4.0).abs() / if y > 4.0 { 25.0 } else { 33.0 };
+        let side = 1.0 - x.abs() / 19.5;
+        // Cada brazo, hasta donde aún tiene algo de ancho.
+        let ray = |off: f32, wide: f32, left: f32| match wide * k * left.max(0.0).powf(0.8) { w if w > 0.45 => off.abs() / w, _ => 9.0 };
+        let v = ray(x, 5.2, up).min(ray(y - 9.0, 4.4, side));
+        match v { v if v < 0.42 => [255; 4], v if v < 0.7 => rgb(0xFFF3B0), v if v < 1.0 => rgb(0xFFC63A), v if v < 1.3 => faint(rgb(0xE88A10), 0.7), _ => CLEAR }
+    });
+}
+/// Una pluma blanca, en cuatro posturas.
+fn plume(p: &mut Px, f: usize) {
+    let lean = [0.0, 14.0, -12.0, 6.0][f];
+    let thin = [1.0, 0.72, 0.9, 0.46][f];
+    p.each(|q| {
+        let [x, y] = turned(q, lean);
+        let v = (y + 6.6) / 13.2;
+        if !(0.0..1.0).contains(&v) { return CLEAR; }
+        let x = x - (v * PI).sin() * 0.9 + 0.4;
+        let half = 3.3 * thin * (v * 1.04).min(1.0).powf(0.6) * (1.0 - v.powi(4)).max(0.0).sqrt();
+        if x.abs() < 0.55 && v < 0.9 { return rgb(0xE0A83A); }
+        if v < 0.16 || x.abs() > half { return CLEAR; }
+        rgb(if (y * 0.9 + x.abs()).rem_euclid(3.0) < 0.8 { 0xB9BED6 } else if x < 0.0 { 0xFFFFFF } else { 0xE4E7F3 })
+    });
+}
+/// Una galaxia que se abre, gira y se vacía.
+fn spiral(p: &mut Px, f: usize) {
+    let t = f as f32 / 8.0;
+    let size = [8.0, 15.0, 20.0, 22.5, 23.0, 23.2, 23.2, 23.2][f];
+    let hollow = ((t - 0.5) * 2.2).max(0.0) * 21.0;
+    p.each(|q| {
+        let (d, a) = (len(q), angle(q));
+        if d > size || d < hollow { return CLEAR; }
+        let k = d / size;
+        if k < 0.16 { return [255; 4]; }
+        let arm = (a * 2.0 + d * 0.052 - t * 1.6).rem_euclid(1.0);
+        let n = cloud(q[0] * 0.4 + 11.0, q[1] * 0.4 + 7.0, 21);
+        let fat = 0.62 - k * 0.3;
+        if arm > fat { return if chance((q[0] + 40.0) as i32, (q[1] + 40.0) as i32, 14) > 0.95 { rgb(0xE8E0FF) } else if k < 0.3 { rgb(0x5B2AB8) } else { CLEAR }; }
+        let heat = 1.1 - k * 0.95 + (n - 0.5) * 0.5 - (arm / fat - 0.35).abs() * 0.3;
+        rgb(match heat { h if h > 0.86 => 0xFFF0FA, h if h > 0.66 => 0xFF9AD6, h if h > 0.46 => 0xD04CE0, h if h > 0.28 => 0x7A38E8, _ => 0x3424A8 })
+    });
+}
+/// Un charco de lava: al rojo por las grietas y con costra.
+fn lava(p: &mut Px, f: usize) {
+    let s = f as u32 * 17 + 3;
+    p.each(|q| {
+        let (d, a) = (len(q), angle(q));
+        let edge = 8.6 + loopy(0.5, a * 9.0, 9, s) * 5.2;
+        if d > edge { return CLEAR; }
+        let n = (cloud(q[0] * 0.42 + f as f32 * 9.0 + 30.0, q[1] * 0.42 + 30.0, s) - 0.5).abs();
+        match n {
+            n if n < 0.05 => rgb(0xFFF0A0),
+            n if n < 0.1 => rgb(0xFFB02E),
+            n if n < 0.15 => rgb(0xF2620E),
+            _ if d > edge * 0.84 => rgb(0xB8320A),
+            n => rgb(if n > 0.3 { 0x1D0F0D } else { 0x36190F }),
+        }
+    });
+}
+/// Una hoja de arce que cae dando vueltas: de frente, de canto y del revés. En gris, que el
+/// color lo pone quien la suelta.
+fn leaf(p: &mut Px, f: usize) {
+    let a = f as f32 / 8.0 * TAU;
+    let thin = a.cos().abs().max(0.24);
+    let half: [P2; 10] = [[0.0, 6.0], [1.0, 3.4], [2.7, 4.3], [2.5, 2.0], [5.8, 2.6], [3.9, 0.3], [4.8, -1.4], [1.6, -1.5], [0.6, -2.2], [0.6, -5.8]];
+    let shape: Vec<P2> = half.iter().copied().chain(half.iter().rev().map(|p| [-p[0], p[1]])).collect();
+    p.each(|q| {
+        let [x, y] = turned(q, a.sin() * 26.0);
+        let x = x / thin;
+        if !inside(&shape, [x, y]) { return CLEAR; }
+        let vein = x.abs() < 0.6 || (y - x.abs() * 0.5).abs() < 0.5;
+        grey(if vein { 0.6 } else if a.cos() < 0.0 { 0.76 } else { 1.0 })
+    });
+}
+/// Un brochazo de tinta que se queda sin ella al final.
+fn stroke(p: &mut Px, f: usize) {
+    let s = f as u32 * 7 + 1;
+    let way = if f % 2 == 0 { 1.0 } else { -1.0 };
+    p.each(|[x, y]| {
+        let u = (x + 22.0) / 44.0;
+        let bow = ((u * PI).sin() - 0.6) * 3.4 * way;
+        let half = 6.2 * (1.0 - u * 0.5) * (u * 9.0).min(1.0).sqrt();
+        if (y - bow).abs() > half { return CLEAR; }
+        // Cada pelo del pincel llega hasta donde llega.
+        let hair = chance((y - bow + 40.0).floor() as i32, 3, s);
+        if u > 0.4 + hair * 0.6 || (u > 0.45 && chance(x as i32 / 3 + 30, y as i32 + 30, s) < (u - 0.45) * 0.9) { return CLEAR; }
+        rgb(if hair > 0.82 { 0x34343F } else { 0x101016 })
+    });
+}
+/// El sello del que lo firma: fuego, en blanco sobre rojo.
+fn seal(p: &mut Px, _: usize) {
+    p.each(|[x, y]| if x.abs().max(y.abs()) > 7.2 || (x.abs() + y.abs() > 13.6) { CLEAR } else if x.abs().max(y.abs()) > 5.6 && x.abs().max(y.abs()) < 6.6 { rgb(0xFFE9DC) } else { rgb(0xC4161F) });
+    p.rows(3, 3, &["....#....", "....#...#", ".#..#..#.", ".#..#.#..", "#...#....", "...#.#...", "...#.#...", "..#...#..", ".#.....#."], &[('#', 0xFFF4EA)]);
+}
+/// Una telaraña que se teje: nueve radios y los hilos de uno a otro.
+fn web(p: &mut Px, f: usize) {
+    let size = [9.0, 16.0, 22.0][f];
+    p.each(|q| {
+        let (d, a) = (len(q), angle(q) * 9.0);
+        let arm = a.fract();
+        let across = arm.min(1.0 - arm) * TAU / 9.0 * d;
+        if d > size * (0.84 + 0.16 * chance(a.round() as i32 % 9, 4, 8)) { return CLEAR; }
+        // Entre radio y radio, los hilos cuelgan hacia dentro.
+        let ring = d / (1.0 - 0.17 * (arm * PI).sin()) / 4.3;
+        if across < 0.55 || (ring.fract() < 0.24 && ring > 0.8) { faint([236, 240, 248, 255], 0.94) } else { CLEAR }
+    });
+}
+/// Una araña que anda, vista de cara.
+fn spider(p: &mut Px, f: usize) {
+    let go = [0.0, 1.0, 0.0, -1.0][f];
+    let legs: Vec<Vec<P2>> = (0..8)
+        .map(|i| {
+            let (k, s) = (if i < 4 { 1.0 } else { -1.0 }, (i % 4) as f32 - 1.5);
+            let lift = if i % 2 == 0 { go } else { -go };
+            vec![[k * 1.6, 0.6], [k * (4.6 + s * 0.7), 3.6 + lift * 0.8 - s.abs() * 0.7], [k * (6.2 + s * 1.3), -4.6 + lift.max(0.0)]]
+        })
+        .collect();
+    p.each(|q| {
+        let body = len([q[0] / 1.25, q[1] - 0.6]);
+        if body < 2.5 {
+            let eye = (q[0].abs() - 1.0).abs() < 0.6 && (q[1] - 0.4).abs() < 0.6;
+            return rgb(if eye { 0xFF2A2A } else if body < 1.4 && q[1] > 1.4 { 0x4A3E5A } else { 0x16101E });
+        }
+        if legs.iter().any(|l| near(l, q).0 < 0.5) { rgb(0x241A30) } else { CLEAR }
+    });
+}
+/// Una rueda dentada de latón.
+fn gear(p: &mut Px, f: usize) {
+    const BRASS: Ramp = Ramp([0x3A220C, 0x6B4216, 0xA36E26, 0xD29B3C, 0xF2CC70, 0xFFF0B8]);
+    p.each(|q| {
+        let (d, a) = (len(q), angle(q) * 8.0 + f as f32 / 3.0);
+        let edge = if (a.fract() - 0.5).abs() < 0.27 { 9.2 } else { 6.9 };
+        if d > edge || d < 1.6 { return CLEAR; }
+        if (3.1..5.2).contains(&d) && ((a / 2.0).fract() - 0.5).abs() > 0.2 { return CLEAR; }
+        BRASS.at(if d > edge - 1.0 || d < 2.4 { 0.22 } else { 0.62 + (q[1] - q[0]) * 0.045 })
+    });
+}
+/// Una carta que da vueltas: as de corazones, el revés, as de picas y el revés.
+fn card(p: &mut Px, f: usize) {
+    let c = (f as f32 / 8.0 * TAU).cos();
+    let half = (c.abs() * 5.4).max(0.9);
+    let red = (f + 4) % 16 < 8;
+    let sign: [&str; 5] = if red { [".#.#.", "#####", "#####", ".###.", "..#.."] } else { ["..#..", ".###.", "#####", "#.#.#", "..#.."] };
+    p.each(|[x, y]| {
+        if x.abs() > half || y.abs() > 7.4 || (x.abs() > half - 0.8 && y.abs() > 6.6) { return CLEAR; }
+        let u = x / half * 5.4 * c.signum();
+        if half < 1.8 { return rgb(0xD8CFC0); }
+        let rim = u.abs() > 4.5 || y.abs() > 6.5;
+        if c < 0.0 {
+            // El revés, de rombos.
+            let on = ((u + y + 40.0) as i32 % 4 == 0) || ((u - y + 40.0) as i32 % 4 == 0);
+            return rgb(if rim { 0xF6F0E2 } else if on { 0xF0C878 } else { 0xA21724 });
+        }
+        let ink = if red { 0xD01C2C } else { 0x1A1A24 };
+        let (i, j) = ((u + 2.5).floor() as i32, (2.5 - y).floor() as i32);
+        if (0..5).contains(&i) && (0..5).contains(&j) && sign[j as usize].as_bytes()[i as usize] == b'#' { return rgb(ink); }
+        let corner = (u < -2.8 && u > -4.4 && y > 3.8 && y < 5.8) || (u > 2.8 && u < 4.4 && y < -3.8 && y > -5.8);
+        rgb(if corner { ink } else if rim { 0xD8CFC0 } else { 0xFBF7EC })
+    });
+}
+/// Una estrella ninja que gira.
+fn shuriken(p: &mut Px, f: usize) {
+    p.each(|q| {
+        let q = turned(q, f as f32 * 22.5);
+        let (d, a) = (len(q), (angle(q) * 4.0).fract());
+        // Del centro a la punta, y la mitad de cada hoja en sombra.
+        let tip = 1.0 - (a.min(1.0 - a)) * 2.0;
+        let edge = 2.5 + 4.9 * tip.powf(2.3);
+        if d > edge || d < 1.0 { return CLEAR; }
+        STONE.at(if d > edge - 0.8 { 0.98 } else if a < 0.5 { 0.66 } else { 0.34 })
+    });
+}
+/// Un papelito que vuela: rojo por una cara y dorado por la otra.
+fn paper(p: &mut Px, f: usize) {
+    let half = [2.5, 1.5, 0.6, 1.5][f];
+    p.each(|[x, y]| if x.abs() > half || y.abs() > 2.0 { CLEAR } else { rgb([0xE01A24, 0xA80E1A, 0xFFE08A, 0xF2B030][f]) });
 }
 fn claw(p: &mut Px, f: usize) {
     let t = (f as f32 + 0.6) / 6.6;

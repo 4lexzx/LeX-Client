@@ -9,7 +9,7 @@ pub const CARRIER: &str = "query.approx_eq";
 pub const MAGIC: f32 = 31337.25;
 /// Cambia cuando cambia lo que se dicen el paquete y el cliente. Con una mitad
 /// justa no hay redondeos al leerla.
-pub const VERSION: f32 = 0.8125;
+pub const VERSION: f32 = 0.875;
 
 /// Saludo: (`VERSION`, sello de la lista de cosméticos) → 1.
 pub const HELLO: u32 = 1;
@@ -19,7 +19,8 @@ pub const PLAYER: u32 = 2;
 /// golpe: de 10 a 0, en medio segundo.
 pub const LOCAL: u32 = 3;
 /// (ranura, 0) → cosmético puesto + 1 (1 = ninguno, 0 = lo que traiga el pack).
-/// (ranura, 1, segundos) → qué dibujo de su animación toca.
+/// (ranura, 1, segundos) → cuántos dibujos tiene su animación, en centenas, más el que toca.
+/// (ranura de un arma, 2, si es tuya) → su diseño, desde 1; 0 = la del juego.
 pub const EQUIPPED: u32 = 4;
 /// (cuál, componente) → 1 + valor, o 0 para lo que traiga el pack.
 pub const VALUE: u32 = 5;
@@ -35,6 +36,9 @@ pub const KILL: u32 = 6;
 pub const HIT: u32 = 7;
 /// (cuál) → un valor de la postura de tu mascota.
 pub const POSE: u32 = 8;
+/// Cada flecha que se dibuja, en cada fotograma. (0, x, y, z) → con qué diseño la has
+/// tirado, desde 1; 0 si no es tuya. (1) → lo rápido que va, de 0 a 1.
+pub const ARROW: u32 = 9;
 
 /// Es un muñeco de la interfaz. Algunos no tienen jugador detrás: preguntar
 /// cualquier cosa sobre ellos da un error en cada fotograma, y el juego lo
@@ -72,7 +76,7 @@ pub const PLAYER_ARGS: [&str; 11] = [
 
 /// Lo que manda [`LOCAL`], en este orden. Nada de esto puede dar error: el juego
 /// apunta cada uno en su registro, en cada fotograma, y eso lo frena todo.
-pub const LOCAL_ARGS: [&str; 9] = [
+pub const LOCAL_ARGS: [&str; 10] = [
     // Hacia dónde miras, por si no se puede leer del juego. `camera_rotation` no
     // vale: con un jugador siempre da cero.
     "query.target_x_rotation",
@@ -85,6 +89,8 @@ pub const LOCAL_ARGS: [&str; 9] = [
     "query.day",
     "query.time_of_day",
     "query.is_item_equipped('off_hand')",
+    // Lo que te queda de usar lo que llevas en la mano: al tensar un arco, más de cero.
+    "query.main_hand_item_use_duration",
 ];
 
 /// Valores que los módulos cambian en vivo ([`VALUE`]).
@@ -106,7 +112,13 @@ pub mod value {
     pub const HAND_OUT: u32 = 6;
     /// El canal no lleva números negativos.
     pub const HAND_ZERO: f32 = 64.0;
-    pub const COUNT: usize = 7;
+    /// Cómo es tu skin: si los brazos son de los finos, para estrechar lo que se lleva en
+    /// ellos, y lo que se apartan los ojos de la altura normal, sumado a [`EYES_ZERO`].
+    pub const ARMS: u32 = 7;
+    pub const EYES_ZERO: f32 = 8.0;
+    /// Tus armas: 0, si dejan una estela al golpear.
+    pub const WEAPON: u32 = 8;
+    pub const COUNT: usize = 9;
 }
 
 /// En [`PLAYER_ARGS`]: las marcas, hacia dónde mira el cuerpo, lo lejos que está de

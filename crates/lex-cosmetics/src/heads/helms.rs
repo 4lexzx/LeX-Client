@@ -4,8 +4,6 @@ use super::hats::loosely;
 use super::*;
 use crate::craft::near;
 
-const LACQUER: Ramp = Ramp([0x08080B, 0x111117, 0x1D1D26, 0x2D2D3A, 0x4A4A60, 0x8585A3]);
-const SILK: Ramp = Ramp([0x2E0509, 0x540A12, 0x86131D, 0xB8212A, 0xE2413F, 0xFF8A78]);
 const IRON: Ramp = Ramp([0x0B0C10, 0x171920, 0x262A34, 0x3B404E, 0x5E6678, 0xA3ADC2]);
 const SHROUD: Ramp = Ramp([0x08080B, 0x131318, 0x212128, 0x33333E, 0x4C4C5B, 0x80809A]);
 const HULL: Ramp = Ramp([0x4A4F5E, 0x737989, 0x9CA2B0, 0xC2C7D1, 0xE2E5EB, 0xFFFFFF]);
@@ -15,6 +13,7 @@ const GLASS: Ramp = Ramp([0x3A1D08, 0x7A4210, 0xB9701C, 0xE9A233, 0xFFD36B, 0xFF
 /// abre de golpe y se le eriza el cubrenucas.
 pub fn samurai() -> Model {
     let mut m = base("head-samurai", 4.8);
+    of(&mut m, "lexAjuste").scales(1.0);
     let c = C.turn();
     m.before.push(C.set(0, keys(&c, &[(0.03, 0.0), (0.22, -1.0), (0.34, -1.0), (0.42, 0.4), (0.5, 0.24), (0.82, 0.24), (0.94, 0.0)]) * C.now()));
     m.before.push(C.set(1, keys(&c, &[(0.2, 0.0), (0.34, -0.3), (0.44, 1.0), (0.8, 0.9), (0.95, 0.0)]) * C.now()));
@@ -246,7 +245,7 @@ pub fn knight() -> Model {
     let (iron, trim) = (plate_metal(IRON, 0.36, 3), plate_metal(IRON, 0.66, 5));
     let b = of(&mut m, "lexCabeza");
     for k in [1.0, -1.0] {
-        b.cube([if k > 0.0 { 5.08 } else { -5.68 }, 24.0, -4.4], [0.6, 9.2, 10.0], &iron);
+        b.cube([if k > 0.0 { 5.08 } else { -5.68 }, 24.0, -5.0], [0.6, 9.2, 10.6], &iron);
         // Remaches.
         for (y, z) in [(25.0, 4.3), (27.6, 4.3), (30.2, 4.3), (32.3, 1.4), (32.3, -1.4)] {
             b.block([k * 5.75, y, z], [0.35, 0.6, 0.6], &trim);
@@ -354,31 +353,31 @@ pub fn astronaut() -> Model {
     let b = of(&mut m, "lexCabeza");
     for k in [1.0, -1.0] {
         let x = |from: f32, wide: f32| if k > 0.0 { from } else { -from - wide };
-        b.cube([x(5.1, 1.0), 24.6, -4.6], [1.0, 8.6, 10.4], &hull).cube([x(6.1, 0.6), 25.7, -3.4], [0.6, 6.4, 8.0], &hull);
+        b.cube([x(5.05, 0.55), 24.4, -5.0], [0.55, 8.7, 10.4], &hull).cube([x(5.6, 0.3), 25.7, -3.4], [0.3, 6.4, 7.6], &hull);
         // El eje de la visera y su piloto.
-        b.block([k * 6.95, 29.4, 0.4], [0.6, 2.6, 2.6], &black).block([k * 7.3, 29.4, 0.4], [0.3, 1.2, 1.2], &brush(|s| if s.time < 0.5 { lit(0x35B6FF) } else { lit(0x1569B0) }));
+        b.block([k * 6.05, 29.4, 0.4], [0.4, 2.4, 2.4], &black).block([k * 6.3, 29.4, 0.4], [0.2, 1.1, 1.1], &brush(|s| if s.time < 0.5 { lit(0x35B6FF) } else { lit(0x1569B0) }));
         // Focos.
-        b.block([k * 5.1, 34.0, -4.0], [1.3, 1.2, 2.0], &black).block([k * 5.1, 34.0, -5.05], [0.9, 0.8, 0.2], &lamp(0xBFE6FF, 0xFFFFFF));
+        b.block([k * 4.7, 33.9, -4.2], [1.2, 1.0, 1.6], &black).block([k * 4.7, 33.9, -5.05], [0.85, 0.7, 0.2], &lamp(0xBFE6FF, 0xFFFFFF));
     }
-    b.cube([-5.1, 24.6, 5.1], [10.2, 8.6, 1.0], &hull).cube([-4.0, 25.6, 6.1], [8.0, 6.6, 0.8], &hull);
-    b.cube([-5.6, 33.1, -4.9], [11.2, 1.0, 10.8], &hull).cube([-4.3, 34.1, -3.6], [8.6, 0.8, 8.4], &hull);
+    b.cube([-5.1, 24.4, 5.05], [10.2, 8.7, 0.55], &hull).cube([-4.0, 25.6, 5.6], [8.0, 6.6, 0.4], &hull);
+    b.cube([-5.4, 33.05, -4.9], [10.8, 0.6, 10.4], &hull).cube([-4.3, 33.65, -3.6], [8.6, 0.45, 8.2], &hull);
     // El marco de delante: un aro blanco de esquinas cortadas, con su goma negra.
-    cutout(b, [0.0, 28.9, -6.1], [0.0; 3], [[-6.1, -5.0], [6.1, 5.0]], 0.0, 1.4, GRAIN, |[x, y], _| {
+    cutout(b, [0.0, 28.8, -5.55], [0.0; 3], [[-5.75, -5.0], [5.75, 5.0]], 0.0, 1.1, GRAIN, |[x, y], _| {
         let (a, up) = (x.abs(), y.abs());
-        let outer = (6.0 - a).min(4.95 - up).min((6.0 + 4.95 - 2.1 - a - up) * 0.75);
+        let outer = (5.6 - a).min(4.9 - up).min((5.6 + 4.9 - 1.9 - a - up) * 0.75);
         let y = (y + 0.1).abs();
         let hole = (a - 4.4).max(y - 3.55).max((a + y - 4.4 - 3.55 + 1.5) * 0.75);
         if outer < 0.0 || hole < 0.0 { CLEAR } else if hole < 0.5 { INK.at(0.5) } else if outer < 0.3 { HULL.at(0.98) } else if hole < 0.75 { HULL.at(0.42) } else { HULL.at(0.76) }
     });
-    b.cube([-4.2, 24.15, -6.95], [8.4, 0.95, 0.4], &black);
-    b.cube([-5.8, 23.6, -5.8], [11.6, 0.9, 11.9], &black);
+    b.cube([-4.0, 24.1, -6.3], [8.0, 0.9, 0.35], &black);
+    b.cube([-5.45, 23.6, -5.6], [10.9, 0.8, 11.1], &black);
     // Mandos de colores en el cuello, que parpadean por turnos.
     for (i, (x, color)) in [(-3.6, 0xFF3B30u32), (-2.2, 0xFFB020), (2.0, 0x35E05A), (3.4, 0x35B6FF)].into_iter().enumerate() {
         let on = i as f32 / 4.0;
-        b.block([x, 24.62, -7.0], [0.8, 0.5, 0.3], &brush(move |s| if (s.time - on).rem_euclid(1.0) < 0.6 { lit(color) } else { mix(rgb(color), rgb(0x101014), 0.65) }));
+        b.block([x, 24.55, -6.35], [0.8, 0.5, 0.25], &brush(move |s| if (s.time - on).rem_euclid(1.0) < 0.6 { lit(color) } else { mix(rgb(color), rgb(0x101014), 0.65) }));
     }
     // Rejilla de aire atrás.
-    b.cube([-2.4, 26.6, 6.75], [4.8, 3.0, 0.3], &brush(|s| if s.y % 3 == 1 { rgb(0x101014) } else { STEEL.at(0.5) }));
+    b.cube([-2.4, 26.6, 5.9], [4.8, 3.0, 0.2], &brush(|s| if s.y % 3 == 1 { rgb(0x101014) } else { STEEL.at(0.5) }));
     // La visera.
     let b = m.bone("lexVisor", "lexCabeza", [0.0, 29.4, 0.4]);
     b.rotates((1.0 - own(0)) * -80.0 - kick(0) * 4.0 - thump(0) * 3.0, "", "");
@@ -401,22 +400,22 @@ pub fn astronaut() -> Model {
             GLASS.at(sky)
         }
     };
-    panel(b, [[-4.6, -7.1], [4.6, -7.1]], 25.1, 0.0, [0.0, 6.3], 0.4, GRAIN, move |[u, y], _| glass(u, y));
+    panel(b, [[-4.5, -6.45], [4.5, -6.45]], 25.1, 0.0, [0.0, 6.3], 0.4, GRAIN, move |[u, y], _| glass(u, y));
     for k in [1.0, -1.0] {
-        panel(b, [[k * 4.6, -7.1], [k * 6.75, -2.2]], 25.1, 0.0, [0.0, 6.3], 0.4, GRAIN, move |[u, y], _| if u > 4.4 && !(1.4..4.9).contains(&y) { CLEAR } else { glass(10.0 + u * k, y) });
-        beam(b, [k * 6.75, 29.2, -2.2], [k * 6.95, 29.4, 0.4], UP, [1.6, 0.4], 0.0, &black);
+        panel(b, [[k * 4.5, -6.45], [k * 6.05, -2.2]], 25.1, 0.0, [0.0, 6.3], 0.4, GRAIN, move |[u, y], _| if u > 4.4 && !(1.4..4.9).contains(&y) { CLEAR } else { glass(10.0 + u * k, y) });
+        beam(b, [k * 6.08, 29.2, -2.2], [k * 6.1, 29.4, 0.4], UP, [1.6, 0.35], 0.0, &black);
     }
     // El reflejo que cruza el cristal.
     let x = keys(&c, &[(0.24, 0.0), (0.42, 1.0)]) + keys(&c, &[(0.52, 0.0), (0.7, 1.0)]);
-    let b = m.bone("lexReflejo", "lexVisor", [0.0, 28.2, -7.4]);
+    let b = m.bone("lexReflejo", "lexVisor", [0.0, 28.2, -6.75]);
     b.moves((rest(x, 1.0) - 0.5) * 8.4, "", "");
     b.motion.scale = [grown(sin(rest(keys(&c, &[(0.24, 0.0), (0.42, 1.0)]) + keys(&c, &[(0.52, 0.0), (0.7, 1.0)]), 1.0) * 180.0) * own(0)).to_string(), String::new(), String::new()];
-    b.cube([-0.6, 25.7, -7.42], [1.2, 5.1, 0.1], &plain(lit(0xFFFBE6)));
+    b.cube([-0.6, 25.7, -6.77], [1.2, 5.1, 0.1], &plain(lit(0xFFFBE6)));
     // La antena, que se mece.
-    let b = m.bone("lexAntena", "lexCabeza", [5.4, 34.0, 3.4]).turn([-8.0, 0.0, -9.0]);
+    let b = m.bone("lexAntena", "lexCabeza", [4.6, 33.4, 3.4]).turn([-8.0, 0.0, -9.0]);
     let [x, z] = C.link(0);
     b.rotates(-x, "", z * -1.2);
-    b.block([5.4, 34.3, 3.4], [1.2, 0.8, 1.2], &black).cube([5.2, 34.6, 3.2], [0.4, 4.2, 0.4], &plate_metal(STEEL, 0.6, 2));
-    b.block([5.4, 39.1, 3.4], [0.9, 0.9, 0.9], &brush(|s| if s.time < 0.35 { lit(0xFF4A3A) } else { rgb(0x7A1410) }));
+    b.block([4.6, 33.9, 3.4], [1.1, 0.8, 1.1], &black).cube([4.42, 34.2, 3.22], [0.36, 3.6, 0.36], &plate_metal(STEEL, 0.6, 2));
+    b.block([4.6, 38.1, 3.4], [0.8, 0.8, 0.8], &brush(|s| if s.time < 0.35 { lit(0xFF4A3A) } else { rgb(0x7A1410) }));
     m
 }

@@ -1,10 +1,10 @@
-//! El compás de lo que va en la cabeza y en el cuerpo. De normal se mueve
+//! El compás de lo que va en la cabeza, la espalda, el torso y las manos. De normal se mueve
 //! contigo, tranquilo; cada cierto tiempo hace lo suyo, con un reloj aparte del
 //! de las alas para que no salga todo a la vez. Y lo que cuelga (cintas, plumas,
 //! cadenas, rabos) tiene su propio peso: cada trozo persigue al de arriba.
 //!
-//! Variables, con `cab` para la cabeza y `cue` para el cuerpo: `_t` segundos que
-//! lleva haciendo lo suyo (con menos de 0, los que faltan), `_c` por dónde va (de
+//! Variables, con `cab` para la cabeza, `cue` para la espalda, `tor` para el torso y `man`
+//! para las manos: `_t` segundos que lleva haciendo lo suyo (con menos de 0, los que faltan), `_c` por dónde va (de
 //! 0 a 1), `_w` con cuánta fuerza, `_i` quién es, `_o0`… cuentas propias, y
 //! `_a0`… y `_b0`… lo que se levanta y se ladea cada trozo de lo que cuelga.
 
@@ -18,6 +18,8 @@ pub struct Clock {
 }
 pub const HEAD: Clock = Clock { tag: "cab", wait: 10.0 };
 pub const BODY: Clock = Clock { tag: "cue", wait: 12.0 };
+pub const TORSO: Clock = Clock { tag: "tor", wait: 13.0 };
+pub const HANDS: Clock = Clock { tag: "man", wait: 11.0 };
 
 /// Trozos que puede tener lo que cuelga y cuentas propias de cada cosa.
 pub const LINKS: usize = 7;
@@ -25,7 +27,7 @@ pub const OWN: usize = 8;
 
 /// Lo que valen al principio.
 pub fn start() -> Vec<String> {
-    [HEAD, BODY]
+    [HEAD, BODY, TORSO, HANDS]
         .iter()
         .map(|c| {
             let zero = ["c", "w", "i", "va", "vb"].into_iter().map(String::from);
@@ -87,6 +89,16 @@ impl Clock {
         format!("variable.lex_{}_o{i} = {sum};", self.tag)
     }
 
+    /// Para lo que hace dos cosas distintas, una cada vez: `other` vale 0 y, a la
+    /// siguiente, 1. Gasta las dos últimas cuentas propias. Va detrás del reloj.
+    pub fn by_turns(self) -> [String; 2] {
+        let [c, last, who] = ["c", "o6", "o7"].map(|v| format!("variable.lex_{}_{v}", self.tag));
+        [format!("{who} = ({last} > 0.5 && {c} < 0.5) ? 1 - {who} : {who};"), format!("{last} = {c};")]
+    }
+    pub fn other(self) -> M {
+        self.own(OWN - 1)
+    }
+
     /// Las cuentas del reloj en cada fotograma. `lasts`: cuánto dura lo suyo.
     pub fn each_frame(self, id: &str, lasts: f32) -> Vec<String> {
         let [t, c, w, i] = ["t", "c", "w", "i"].map(|v| format!("variable.lex_{}_{v}", self.tag));
@@ -137,6 +149,14 @@ impl Clock {
 /// plomo mires donde mires.
 pub fn plumb() -> M {
     raw("variable.lex_n * 45 - query.target_x_rotation * (1 - variable.lex_n)")
+}
+
+/// Para lo que va en la mano `k` (1 la izquierda, −1 la derecha): lo que hay que
+/// girarlo para que siga derecho aunque el brazo se balancee al andar. Con algo en
+/// la mano, el juego lo balancea la mitad y lo adelanta un poco.
+pub fn level(k: f32) -> M {
+    let held = if k > 0.0 { "variable.is_holding_left" } else { "variable.is_holding_right" };
+    raw(&format!("((({held} ?? 0) ? 18 - (variable.tcos0 ?? 0) * {:.1} : (variable.tcos0 ?? 0) * {:.1}) * (1 - variable.lex_n))", k * 0.5, -k))
 }
 
 // --- lo que haces ---
@@ -228,7 +248,7 @@ mod tests {
     /// Lo suyo sale cada cierto tiempo, no a cada rato; y al cambiarse, enseguida.
     #[test]
     fn the_clock_waits_between_turns() {
-        for clock in [HEAD, BODY] {
+        for clock in [HEAD, BODY, TORSO, HANDS] {
             let (mut names, mut values) = (Names::default(), Values::default());
             for l in motion::start() {
                 Script::new(&l, &mut names).unwrap().run(&mut values);

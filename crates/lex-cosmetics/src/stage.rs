@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
+use crate::arms::Tool;
 use crate::body;
 use crate::catalog::{self, Built, Slot};
 use crate::draw::{Canvas, Figure, Quad, Scene, Sprite, View};
@@ -29,6 +30,44 @@ pub struct Doing {
     /// Pegando.
     pub hit: bool,
 }
+
+/// Lo que lleva en la mano derecha y lo que hace con ello.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Hold {
+    pub tool: Option<Tool>,
+    /// Por dónde va el golpe, de 0 a 1.
+    pub swing: f32,
+    /// Lo tensado que tiene el arco, de 0 a 1, y los segundos desde que disparó.
+    pub pull: f32,
+    pub loose: f32,
+}
+impl Hold {
+    /// Con esa herramienta y sin hacer nada.
+    pub fn of(tool: Tool) -> Hold {
+        Hold { tool: Some(tool), loose: 9.0, ..Hold::default() }
+    }
+    /// Tiene el arco levantado: también un momento después de disparar.
+    fn aims(&self) -> bool {
+        self.tool == Some(Tool::Bow) && (self.pull > 0.0 || self.loose < 0.35)
+    }
+    /// Enseñándola, cuando lleva `t` segundos: da un golpe cada poco; o tensa el arco como
+    /// en Java, aguanta un momento y dispara.
+    fn shown(tool: Tool, t: f32) -> Hold {
+        let hold = Hold::of(tool);
+        let t = t.rem_euclid(ROUND);
+        if tool == Tool::Bow {
+            let f = ((t - 0.5) / 1.0).clamp(0.0, 1.0);
+            return if t < LANDS - FLIGHT { Hold { pull: (f * f + f * 2.0) / 3.0, ..hold } } else { Hold { loose: t - (LANDS - FLIGHT), ..hold } };
+        }
+        Hold { swing: ((t - LANDS + 0.12) / 0.3).clamp(0.0, 1.0) % 1.0, ..hold }
+    }
+}
+/// Cada cuánto lo repite, en qué momento acierta y lo que tarda la flecha en llegar.
+const ROUND: f32 = 3.0;
+const LANDS: f32 = 2.1;
+const FLIGHT: f32 = 0.16;
+/// A cuántos bloques tiene a quien pega.
+const TARGET: f32 = 1.75;
 
 /// Lo que se le puede pedir en la vista previa.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -78,11 +117,13 @@ impl Act {
     }
 }
 
-/// Una skin y si tiene los brazos finos.
+/// Una skin, si tiene los brazos finos y a qué altura tiene los ojos.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Skin {
     pub picture: Picture,
     pub slim: bool,
+    /// Lo que se apartan de donde los tiene casi todo el mundo: con menos de 0, más abajo.
+    pub eyes: f32,
 }
 
 impl Skin {
@@ -90,7 +131,9 @@ impl Skin {
     pub fn new(picture: Picture) -> Skin {
         let k = (picture.w / 64).max(1);
         let slim = picture.h == picture.w && (20..32).all(|y| picture.at(54 * k, y * k)[3] == 0);
-        Skin { picture: whole(picture), slim }
+        let picture = whole(picture);
+        let eyes = eyes(&picture);
+        Skin { picture, slim, eyes }
     }
 }
 impl Default for Skin {
@@ -105,8 +148,53 @@ impl Default for Skin {
                 *c = [v, v + 4, v + 12, 255];
             }
         }
-        Skin { picture: p, slim: false }
+        Skin { picture: p, slim: false, eyes: 0.0 }
     }
+}
+/// Lo diferentes que son dos colores, de 0 a 1.
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max) / 255.0
+}
+/// La altura de los ojos de una skin respecto a la normal, que es la quinta fila de la cara.
+/// Un ojo tiene un color que no es de piel ni de pelo, o blanco junto a algo oscuro; no se
+/// parece al entrecejo ni a lo que tiene debajo, y hay uno a cada lado.
+fn eyes(p: &Picture) -> f32 {
+    let k = (p.w / 64).max(1);
+    if p.h < 16 * k {
+        return 0.0;
+    }
+    // Lo que se ve: la capa de fuera donde la hay.
+    let at = |x: usize, y: usize| -> [f32; 3] {
+        let get = |x: usize| p.at(x * k + k / 2, (8 + y) * k + k / 2);
+        let c = Some(get(40 + x)).filter(|c| c[3] > 127).unwrap_or_else(|| get(8 + x));
+        [c[0], c[1], c[2]].map(f32::from)
+    };
+    let one = |y: usize, columns: [usize; 2]| -> f32 {
+        let (l, r) = (at(3, y), at(4, y));
+        let brow = [0, 1, 2].map(|i| (l[i] + r[i]) / 2.0);
+        let two = columns.map(|x| at(x, y));
+        let mut best = 0.0f32;
+        for (x, c) in columns.into_iter().zip(two) {
+            if apart(c, brow) < 0.14 || y < 7 && apart(c, at(x, y + 1)) < 0.1 {
+                continue;
+            }
+            let (high, low) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+            let (much, [r, g, b]) = ((high - low) / 255.0, c);
+            let hue = if high == low { 0.0 } else if high == r { (60.0 * (g - b) / (high - low)).rem_euclid(360.0) } else if high == g { 60.0 * (b - r) / (high - low) + 120.0 } else { 60.0 * (r - g) / (high - low) + 240.0 };
+            best = best.max(if (70.0..325.0).contains(&hue) && much > 0.16 { 1.2 + much } else if much > 0.55 && !(15.0..325.0).contains(&hue) { 1.2 } else { 0.5 });
+        }
+        let light = two.map(|c| c[0] + c[1] + c[2]);
+        let white = two.iter().any(|c| c.iter().all(|v| *v > 195.0));
+        if white && (light[0] - light[1]).abs() > 230.0 { best.max(1.5) } else { best }
+    };
+    let rows: Vec<f32> = (2..8).map(|y| { let (a, b) = (one(y, [1, 2]), one(y, [6, 5])); if a.min(b) > 0.0 { a + b } else { 0.0 } }).collect();
+    let best = rows.iter().copied().fold(0.0, f32::max);
+    let Some(top) = rows.iter().rposition(|r| *r == best).filter(|_| best >= 1.0) else { return 0.0 };
+    // Unos ojos de dos filas de alto se miran por el medio.
+    let good = |r: &f32| *r >= best * 0.75;
+    let up = rows[..top].iter().rev().take_while(|r| good(r)).count() as f32;
+    let down = rows[top + 1..].iter().take_while(|r| good(r)).count() as f32;
+    (2.0 - top as f32 + (up - down) / 2.0).clamp(-2.0, 1.0)
 }
 /// Las skins antiguas solo traen un brazo y una pierna: se copian al otro lado.
 fn whole(p: Picture) -> Picture {
@@ -192,11 +280,22 @@ pub struct Stage {
     pub nod: [f32; 2],
     /// Por dónde va de una respiración, de 0 a 1, en vez de seguir el reloj.
     breath: Option<f32>,
+    pub hold: Hold,
+    /// Los segundos que lleva usando lo que tiene en la mano, mientras se mira.
+    busy: Option<f32>,
+    /// Lo que salta donde pega cada arma.
+    blows: Vec<(Slot, Show)>,
     canvas: Canvas,
     quads: Vec<Quad>,
     sprites: Vec<Sprite>,
+    /// Las caras de luz de lo que lleva.
+    lit: Vec<Sprite>,
 }
 
+/// Si los brazos son de los finos: lo que se lleva en ellos se estrecha.
+const SLIM: &str = "variable.lex_slim";
+/// La altura de tus ojos: lo que va en ellos se pone donde estén.
+const SIGHT: &str = "variable.lex_ey";
 /// Lo que se espera antes de que pase algo, y lo que se deja después, para
 /// volver a verlo.
 const BEFORE: f32 = 0.55;
@@ -213,7 +312,9 @@ impl Stage {
         let script = motion::each_frame().iter().chain(&capes::physics()).filter_map(|l| Script::new(l, &mut names).ok()).collect();
         let body = Stage::person(skin);
         let red = red(&body.1);
-        Stage { names, values, script, body, worn: Vec::new(), friend: None, shows: Vec::new(), red, now: Doing::default(), time: 0.0, moved: 0.0, go: 0.0, lean: 0.0, lie: 0.0, height: 0.0, facing: 0.0, middle: [0.0; 3], light: 0.2, look: [0.0; 2], focus: None, nod: [0.0; 2], breath: None, canvas: Canvas::default(), quads: Vec::new(), sprites: Vec::new() }
+        values.set(names.place(SLIM), f32::from(skin.slim));
+        values.set(names.place(SIGHT), skin.eyes);
+        Stage { names, values, script, body, worn: Vec::new(), friend: None, shows: Vec::new(), red, now: Doing::default(), time: 0.0, moved: 0.0, go: 0.0, lean: 0.0, lie: 0.0, height: 0.0, facing: 0.0, middle: [0.0; 3], light: 0.2, look: [0.0; 2], focus: None, nod: [0.0; 2], breath: None, hold: Hold::default(), busy: None, blows: Vec::new(), canvas: Canvas::default(), quads: Vec::new(), sprites: Vec::new(), lit: Vec::new() }
     }
     fn person(skin: &Skin) -> (Model, Sheet, Figure) {
         let (model, sheet) = body::player(&skin.picture, skin.slim);
@@ -223,6 +324,8 @@ impl Stage {
     pub fn dress(&mut self, skin: &Skin) {
         self.body = Stage::person(skin);
         self.red = red(&self.body.1);
+        self.set(SLIM, f32::from(skin.slim));
+        self.set(SIGHT, skin.eyes);
     }
     /// Sin personaje: solo lo que lleva.
     pub fn nobody(&mut self) {
@@ -251,7 +354,7 @@ impl Stage {
         }
         let sheet = model.paint(0.25, 1);
         let figure = Figure::new(&model, &sheet, Moves::new(&model, &mut self.names).unwrap_or_default());
-        self.worn.push((Slot::Cape, Worn { built: Arc::new(Built { model, sheet, fps: 0.0, pet: None }), figure, before: Vec::new() }));
+        self.worn.push((Slot::Cape, Worn { built: Arc::new(Built::new(model, sheet, 0.0)), figure, before: Vec::new() }));
     }
 
     pub fn set(&mut self, name: &str, value: f32) {
@@ -271,11 +374,20 @@ impl Stage {
             self.friend = built.as_ref().and_then(|b| b.pet).map(|p| Friend { puppet: Puppet::new(p.temper, p.rig, 77), places: (0..COUNT).map(|i| self.names.place(&format!("variable.lex_q{i}"))).collect(), alone: false, near: None });
         }
         self.shows.retain(|s| s.0 != slot);
-        if let Some(spark) = built.as_ref().and_then(|b| b.model.sparks) {
+        if slot.tool().is_some() {
+            self.blows.retain(|s| s.0 != slot);
+            self.blows.extend(built.as_ref().and_then(|b| b.hit).map(|s| (slot, Show::new(s))));
+            // Con otra en la mano, vuelve a empezar.
+            self.busy = self.busy.map(|_| 0.0);
+        }
+        let spark = built.as_ref().and_then(|b| b.model.sparks);
+        if let Some(spark) = spark {
             let mut show = Show::new(spark);
             show.again(BEFORE);
             self.shows.push((slot, show));
-        } else if let Some(built) = built {
+        }
+        // Las partículas no llevan modelo, salvo las que además dejan una cinta de luz.
+        if let Some(built) = built.filter(|b| spark.is_none() || !b.lights.is_empty()) {
             let before = catalog::each_frame(slot).iter().chain(&built.model.before).filter_map(|l| Script::new(l, &mut self.names).ok()).collect();
             let figure = Figure::new(&built.model, &built.sheet, Moves::new(&built.model, &mut self.names).unwrap_or_default());
             self.worn.push((slot, Worn { built, figure, before }));
@@ -291,10 +403,49 @@ impl Stage {
         }
     }
 
+    /// Mientras se mira un arma, la usa: pega, o tensa y dispara, y donde acierta salta lo
+    /// suyo.
+    fn wield(&mut self, dt: f32) {
+        let Some(tool) = self.focus.and_then(Slot::tool).filter(|t| self.worn.iter().any(|w| w.0 == Slot::Arm(*t))) else {
+            if self.busy.take().is_some() {
+                self.hold = Hold::default();
+            }
+            return;
+        };
+        let from = if self.hold.tool == Some(tool) { self.busy.unwrap_or(0.0) } else { 0.0 };
+        let now = from + dt;
+        (self.busy, self.hold) = (Some(now), Hold::shown(tool, now));
+        for (slot, s) in &mut self.blows {
+            if *slot != Slot::Arm(tool) || from == 0.0 {
+                // Que no quede a medias al cambiar.
+                s.again(1e6);
+            } else if ((from - LANDS) / ROUND).floor() < ((now - LANDS) / ROUND).floor() {
+                s.again(0.0);
+            }
+            s.once(dt);
+        }
+    }
+    /// Los carteles de lo que pasa: lo del personaje, lo de donde pega y la luz de lo que lleva.
+    fn signs(&mut self, view: View) {
+        self.sprites.clear();
+        for (_, s) in &mut self.shows {
+            s.sprites(view, &mut self.sprites);
+        }
+        let own = self.sprites.len();
+        for (_, s) in &mut self.blows {
+            s.sprites(view, &mut self.sprites);
+        }
+        for p in self.sprites[own..].iter_mut().flat_map(|s| &mut s.corners) {
+            p[2] -= TARGET * PIXELS;
+        }
+        self.sprites.append(&mut self.lit);
+    }
+
     /// Un paso de `dt` segundos.
     pub fn step(&mut self, dt: f32, d: Doing, height: f32) {
         (self.now, self.height) = (d, height);
         self.time += dt;
+        self.wield(dt);
         self.moved += d.speed * dt;
         let near = |x: &mut f32, to: f32, speed: f32| *x += (to - *x) * (dt * speed).min(1.0);
         near(&mut self.go, if d.swim { 0.0 } else { (d.speed / 5.6).min(1.2) }, 9.0);
@@ -319,7 +470,13 @@ impl Stage {
             ("query.target_y_rotation", self.look[1] + self.nod[1]),
             ("query.body_y_rotation", 0.0),
             ("variable.lex_hu", 0.0),
-            ("variable.attack_time", if d.hit { (self.time * 2.5).fract() } else { 0.0 }),
+            // Lo que el juego balancea los brazos al andar.
+            ("variable.tcos0", -(self.moved * 38.17_f32.to_radians()).cos() * self.go * 62.0 * (1.0 - self.lie)),
+            ("variable.attack_time", if self.hold.swing > 0.0 { self.hold.swing } else if d.hit { (self.time * 2.5).fract() } else { 0.0 }),
+            ("variable.lex_swing", self.hold.swing),
+            ("variable.lex_pull", self.hold.pull),
+            ("variable.lex_loose", self.hold.loose),
+            ("variable.lex_aim", f32::from(u8::from(self.hold.aims()))),
         ] {
             self.values.set(self.names.place(n), v);
         }
@@ -339,6 +496,10 @@ impl Stage {
             if self.focus.is_none_or(|s| s == Slot::Pet) {
                 middle = [f.puppet.shown[X] * 0.5, 0.0, f.puppet.shown[Z] * 0.35];
             }
+        }
+        if self.busy.is_some() {
+            // Se ve también dónde pega.
+            middle = [0.0, 0.0, TARGET * PIXELS * -0.42];
         }
         for (m, to) in self.middle.iter_mut().zip(middle) {
             near(m, to, 2.2);
@@ -392,13 +553,23 @@ impl Stage {
         };
         let jolt = (jolt * std::f32::consts::PI).sin();
         let look = self.look.map(|v| v * (1.0 - lie));
+        // Con algo en la mano el brazo va medio levantado y se mece la mitad; y pega, o tensa
+        // el arco, como en el juego.
+        let Hold { tool, swing: t, .. } = self.hold;
+        let (half, lift) = if tool.is_some() { (0.5, 18.0 * (1.0 - lie)) } else { (1.0, 0.0) };
+        let snap = ((1.0 - (1.0 - t).powi(4)) * std::f32::consts::PI).sin();
+        let blow = snap * 1.2 + (t * std::f32::consts::PI).sin();
+        let twist = (t.sqrt() * std::f32::consts::TAU).sin() * 5.0;
+        let aims = self.hold.aims();
         move |bone| match bone {
+            "rightArm" if aims => [[-90.0 + look[0], -5.0 + look[1], 0.0], [0.0; 3]],
+            "leftArm" if aims => [[-90.0 + look[0], 27.5 + look[1], 0.0], [0.0; 3]],
             // Agachado se inclina todo desde los pies y las piernas lo deshacen.
             "root" => [[lie * 90.0 + lean * 28.0 - jolt * 9.0, 0.0, fall], [0.0, up + lie * 3.0 + lean * 1.25 + jolt * 1.6, lie * 14.0 + lean * 9.0 + jolt * 1.5]],
-            "body" => [[0.0; 3], [0.0, lean * -2.0, 0.0]],
+            "body" => [[0.0, twist, 0.0], [0.0, lean * -2.0, 0.0]],
             "head" => [[lean * -28.0 - lie * 46.0 + look[0] + nod[0], look[1] + nod[1], 0.0], [0.0, -lean, 0.0]],
-            "rightArm" => [[(swing + rock) * (1.0 - lie) - lean * 5.7 - stroke * lie, 0.0, calm], [0.0; 3]],
-            "leftArm" => [[-(swing + rock) * (1.0 - lie) - lean * 5.7 - (stroke + 180.0) % 360.0 * lie, 0.0, -calm], [0.0; 3]],
+            "rightArm" => [[(swing * half + rock) * (1.0 - lie) - lift - blow * 30.0 - lean * 5.7 - stroke * lie, if t > 0.0 { snap * 90.0 - 30.0 } else { 0.0 }, calm], [0.0; 3]],
+            "leftArm" => [[-(swing + rock) * (1.0 - lie) - blow * 10.0 - lean * 5.7 - (stroke + 180.0) % 360.0 * lie, 0.0, -calm], [0.0; 3]],
             "rightLeg" => [[-swing + kick * lie - lean * 28.0, 0.0, 0.0], [0.0; 3]],
             "leftLeg" => [[swing - kick * lie - lean * 28.0, 0.0, 0.0], [0.0; 3]],
             _ => [[0.0; 3]; 2],
@@ -408,12 +579,19 @@ impl Stage {
     fn build(&mut self) {
         let pose = self.pose();
         self.quads.clear();
+        self.lit.clear();
         if self.fate().is_some_and(|f| f.1 && f.0 > GONE) {
             return;
         }
-        self.body.2.pose(&self.values, &pose, 0, &mut self.quads);
-        for (i, (_, w)) in self.worn.iter().enumerate() {
-            w.figure.pose(&self.values, &pose, i + 1, &mut self.quads);
+        self.body.2.pose(&self.values, &pose, [0, 0], &mut self.quads, &mut self.lit);
+        // La primera hoja es la de las partículas; detrás, las de luz de cada cosa.
+        let mut art = 1;
+        for (i, (slot, w)) in self.worn.iter().enumerate() {
+            // De las armas, solo se ve la que lleva en la mano.
+            if slot.tool().is_none_or(|t| self.hold.tool == Some(t)) {
+                w.figure.pose(&self.values, &pose, [i + 1, art], &mut self.quads, &mut self.lit);
+            }
+            art += w.built.lights.len();
         }
     }
     pub fn draw(&mut self, view: View, w: usize, h: usize, soft: usize) -> Picture {
@@ -426,10 +604,7 @@ impl Stage {
     pub fn draw_to<T: Copy + Send>(&mut self, view: View, size: [usize; 2], soft: usize, over: bool, out: &mut [T], make: impl Fn(Rgba) -> T + Sync) {
         self.look(view.yaw, view.pitch);
         self.build();
-        self.sprites.clear();
-        for (_, s) in &mut self.shows {
-            s.sprites(view, &mut self.sprites);
-        }
+        self.signs(view);
         self.canvas.over = over;
         self.paint(view, size, soft, out, make);
     }
@@ -460,10 +635,7 @@ impl Stage {
         let yaw = if front { 0.0 } else { 180.0 };
         self.look(yaw, 0.0);
         self.build();
-        self.sprites.clear();
-        for (_, s) in &mut self.shows {
-            s.sprites(View { yaw, pitch: 0.0, center: [0.0; 3], zoom: 1.0 }, &mut self.sprites);
-        }
+        self.signs(View { yaw, pitch: 0.0, center: [0.0; 3], zoom: 1.0 });
         for v in self.quads.iter_mut().flat_map(|q| q.at.as_flattened_mut()).chain(self.sprites.iter_mut().flat_map(|q| q.corners.as_flattened_mut())) {
             *v *= k;
         }
@@ -486,8 +658,9 @@ impl Stage {
             let frames = &w.built.sheet.frames;
             textures.push(&frames[(self.time * w.built.fps) as usize % frames.len()]);
         }
+        let sheets: Vec<&Picture> = std::iter::once(&ATLAS.picture).chain(self.worn.iter().flat_map(|w| &w.1.built.lights)).collect();
         self.canvas.light = self.light;
-        self.canvas.render_to(&Scene { quads: &self.quads, textures: &textures, sprites: &self.sprites, sheet: &ATLAS.picture, view, size, soft }, out, make);
+        self.canvas.render_to(&Scene { quads: &self.quads, textures: &textures, sprites: &self.sprites, sheets: &sheets, view, size, soft }, out, make);
     }
     /// Dónde quedan en la última imagen los pies, la coronilla y la mascota.
     pub fn marks(&self, view: View) -> Marks {
@@ -580,6 +753,7 @@ impl Stage {
     }
 }
 
+const DRAWN_BEHIND: [&str; 5] = ["torso-wolf", "torso-dragon", "torso-biker", "torso-varsity", "torso-cyber"];
 impl Portrait {
     /// Si tu mascota se estira o se tumba, la cámara la sigue y le hace sitio.
     fn follow(&mut self, dt: f32) {
@@ -598,6 +772,9 @@ impl Portrait {
     /// `live`: con toda su animación; si no, basta un dibujo.
     pub fn new(slot: Slot, index: usize, live: bool, size: [usize; 2]) -> Option<Portrait> {
         let item = catalog::of(slot).get(index)?;
+        if let Some(tool) = slot.tool() {
+            return Some(Portrait::weapon(item.card(live), tool, live, size));
+        }
         let built = Arc::new(if live { item.build() } else { item.still() });
         let (yaw, pitch, doing) = match slot {
             // Como una bandera con algo de aire.
@@ -609,11 +786,16 @@ impl Portrait {
             Slot::Head if item.id.starts_with("head-band") => (-46.0, 8.0, Doing { speed: 4.4, ..Default::default() }),
             Slot::Head => (-33.0, 9.0, Doing::default()),
             Slot::Body => (207.0, 9.0, Doing::default()),
+            // La que lleva el dibujo a la espalda, desde atrás.
+            Slot::Torso if DRAWN_BEHIND.contains(&item.id) => (207.0, 9.0, Doing::default()),
+            Slot::Torso => (-26.0, 9.0, Doing::default()),
+            Slot::Hands => (28.0, 8.0, Doing::default()),
             Slot::Aura => (24.0, 9.0, Doing::default()),
             Slot::Trail => (58.0, 10.0, Doing { speed: 5.6, ..Default::default() }),
             Slot::Hit => (24.0, 8.0, Doing::default()),
             // Desde los ojos de quien lo hace.
             Slot::Kill | Slot::Death => (24.0, 18.0, Doing::default()),
+            Slot::Arm(_) => unreachable!("las armas van sueltas"),
         };
         if let Some(spark) = built.model.sparks {
             let mut stage = Stage::new(&Skin::default());
@@ -633,10 +815,11 @@ impl Portrait {
         }
         let fresh = || {
             let mut s = Stage::new(&Skin::default());
-            // Lo de la cabeza y el cuerpo, sobre un maniquí: suelto no se entiende.
+            // Lo que llevas encima, sobre un maniquí: suelto no se entiende.
             match slot {
                 Slot::Head => s.bust(&["head"]),
                 Slot::Body => s.bust(&["head", "body", "rightArm", "leftArm"]),
+                Slot::Torso | Slot::Hands => s.bust(&["body", "rightArm", "leftArm"]),
                 _ => s.nobody(),
             }
             s.light = 0.55;
@@ -693,6 +876,29 @@ impl Portrait {
         let margin = size[1] as f32 * 0.075;
         let view = View::around(&all, yaw, pitch, size[0] as f32 - margin * 2.0, size[1] as f32 - margin * 2.0);
         Some(Portrait { stage, view, size, doing, loose: slot == Slot::Aura })
+    }
+    /// Un juego de armas entero, en una tarjeta.
+    pub fn set(index: usize, live: bool, size: [usize; 2]) -> Option<Portrait> {
+        Some(Portrait::weapon(catalog::emblem(index, live)?, Tool::Sword, live, size))
+    }
+    /// Un arma sola, como en el inventario pero un poco de lado: se ve lo que tiene de bulto.
+    fn weapon(built: Built, tool: Tool, live: bool, size: [usize; 2]) -> Portrait {
+        let slot = Slot::Arm(tool);
+        let mut stage = Stage::new(&Skin::default());
+        stage.nobody();
+        stage.put(slot, Some(Arc::new(built)));
+        (stage.light, stage.hold) = (0.5, Hold::of(tool));
+        stage.run(0.1, Doing::default());
+        let (yaw, pitch) = (-24.0, 5.0);
+        stage.look(yaw, pitch);
+        stage.build();
+        let margin = size[1] as f32 * 0.075;
+        let view = View::around(&stage.quads, yaw, pitch, size[0] as f32 - margin * 2.0, size[1] as f32 - margin * 2.0);
+        if live && tool == Tool::Bow {
+            // El arco se tensa y dispara.
+            stage.focus = Some(slot);
+        }
+        Portrait { stage, view, size, doing: Doing::default(), loose: live && tool == Tool::Bow }
     }
     pub fn step(&mut self, dt: f32) {
         self.stage.step(dt, self.doing, 0.0);
@@ -802,7 +1008,7 @@ impl Rack {
         let key = (slot, index);
         self.order.retain(|k| *k != key);
         self.order.push(key);
-        if self.order.len() > 24 {
+        if self.order.len() > 40 {
             let old = self.order.remove(0);
             self.made.remove(&old);
         }
@@ -850,24 +1056,69 @@ mod tests {
 
     #[test]
     fn everything_has_a_portrait_that_fits() {
+        let fits = |id: &str, p: Picture| {
+            let filled = p.px.iter().filter(|c| c[3] > 0).count();
+            let edge = (0..60).flat_map(|x| [(x, 0), (x, 47)]).chain((0..48).flat_map(|y| [(0, y), (59, y)])).any(|(x, y)| p.at(x, y)[3] > 0);
+            assert!(filled > 60 * 48 / 12 && !edge, "{id}: {filled} píxeles, toca el borde: {edge}");
+        };
         for slot in Slot::ALL {
             for i in 0..catalog::of(slot).len() {
-                let p = Portrait::new(slot, i, false, [60, 48]).unwrap().draw();
-                let filled = p.px.iter().filter(|c| c[3] > 0).count();
-                let edge = (0..60).flat_map(|x| [(x, 0), (x, 47)]).chain((0..48).flat_map(|y| [(0, y), (59, y)])).any(|(x, y)| p.at(x, y)[3] > 0);
-                assert!(filled > 60 * 48 / 12 && !edge, "{}: {filled} píxeles, toca el borde: {edge}", catalog::of(slot)[i].id);
+                fits(catalog::of(slot)[i].id, Portrait::new(slot, i, false, [60, 48]).unwrap().draw());
             }
+        }
+        for (i, set) in crate::arms::SETS.iter().enumerate() {
+            fits(set[0].name, Portrait::set(i, false, [60, 48]).unwrap().draw());
         }
     }
 
-    /// Todo lo de la cabeza y el cuerpo se entiende, se queda en su sitio hagas lo
-    /// que hagas y hace lo suyo sin salir disparado.
+    /// Las armas: cada una se ve solo cuando es la que lleva en la mano, no le tapa la cara
+    /// ni se le va de ella, pega sin salir disparada, y al acertar salta lo suyo.
+    #[test]
+    fn it_uses_what_it_holds() {
+        let mut wrong = Vec::new();
+        for (tool, slot) in Tool::ALL.map(|t| (t, Slot::Arm(t))) {
+            for item in catalog::of(slot) {
+                let mut names = Names::default();
+                let built = Arc::new(item.build());
+                for l in &built.model.before {
+                    assert!(Script::new(l, &mut names).is_ok(), "{}: {l}", item.id);
+                }
+                assert!(Moves::new(&built.model, &mut names).is_ok(), "{}: algún movimiento no se entiende", item.id);
+                assert!(built.hit.is_some(), "{}", item.id);
+                let mut s = Stage::new(&Skin::default());
+                s.put(slot, Some(built));
+                s.build();
+                assert!(s.quads.iter().all(|q| q.texture == 0), "{}: se ve sin llevarla", item.id);
+                s.focus = Some(slot);
+                let mut splashes = 0;
+                for i in 0..(ROUND * 30.0) as usize {
+                    s.step(1.0 / 30.0, Doing::default(), 0.0);
+                    s.draw(View { yaw: 40.0, pitch: 0.0, center: [0.0; 3], zoom: 1.0 }, 8, 8, 1);
+                    splashes = splashes.max(s.shown().count());
+                    let far = s.quads.iter().filter(|q| q.texture > 0).flat_map(Quad::corners).fold(0.0f32, |m, p| m.max(p[0].abs()).max((p[1] - 16.0).abs()).max(p[2].abs()));
+                    if !far.is_finite() || far == 0.0 || far > 60.0 {
+                        wrong.push(format!("{}: en el paso {i} llega a {far:.0}", item.id));
+                    }
+                }
+                if splashes == 0 {
+                    wrong.push(format!("{}: no salta nada al pegar con {tool:?}", item.id));
+                }
+                s.focus = None;
+                s.step(1.0 / 30.0, Doing::default(), 0.0);
+                assert_eq!(s.hold, Hold::default());
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Todo lo que llevas encima se entiende, se queda en su sitio hagas lo que hagas y
+    /// hace lo suyo sin salir disparado.
     #[test]
     fn what_you_wear_stays_with_you() {
         let run = Doing { speed: 5.6, ..Default::default() };
         let jump = Doing { air: true, ..run };
         let mut wrong = Vec::new();
-        for (slot, clock, [floor, top, side]) in [(Slot::Head, "variable.lex_cab", [12.0, 47.0, 13.5]), (Slot::Body, "variable.lex_cue", [0.0, 41.0, 17.0])] {
+        for (slot, clock, [floor, top, side]) in [(Slot::Head, "variable.lex_cab", [12.0, 47.0, 13.5]), (Slot::Body, "variable.lex_cue", [0.0, 41.5, 17.0]), (Slot::Torso, "variable.lex_tor", [-0.1, 44.0, 17.0]), (Slot::Hands, "variable.lex_man", [0.0, 34.0, 20.0])] {
             for item in catalog::of(slot) {
                 let mut names = Names::default();
                 let built = Arc::new(item.build());
@@ -913,15 +1164,36 @@ mod tests {
                             wrong.push(format!("{} con {with:?}: en el momento {j} llega a {far:.0}", item.id));
                         }
                     }
-                    // Al acabar no lo repite enseguida.
+                    // Al acabar no lo repite enseguida. La ropa no tiene reloj: no hace nada.
                     let left = s.get(&format!("{clock}_t"));
-                    if left > -4.0 {
+                    if left > -4.0 && built.model.before.iter().any(|l| l.contains(&format!("{clock}_t"))) {
                         wrong.push(format!("{}: vuelve a los {left} segundos", item.id));
                     }
                 }
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Sabe a qué altura tiene los ojos cada skin: donde siempre, más abajo o en ningún sitio.
+    #[test]
+    fn it_finds_the_eyes() {
+        for (row, want) in [(Some(4), 0.0), (Some(5), -1.0), (Some(6), -2.0), (None, 0.0)] {
+            let mut p = Picture::new(64, 64);
+            for y in 0..8 {
+                for x in 0..8 {
+                    // Pelo en la frente, y lo demás de piel.
+                    p.px[(8 + y) * 64 + 8 + x] = if y < 2 { [58, 38, 26, 255] } else { [206, 158, 126, 255] };
+                }
+            }
+            if let Some(y) = row {
+                for (x, c) in [(1, [255, 255, 255, 255]), (2, [62, 70, 168, 255]), (5, [62, 70, 168, 255]), (6, [255, 255, 255, 255])] {
+                    p.px[(8 + y) * 64 + 8 + x] = c;
+                }
+            }
+            assert_eq!(eyes(&p), want, "ojos en la fila {row:?}");
+        }
+        assert_eq!(Skin::default().eyes, 0.0);
     }
 
     /// Lo que ya tenías elegido de versiones anteriores sigue puesto.
@@ -931,7 +1203,7 @@ mod tests {
             assert!(catalog::find(Slot::Head, id).is_some(), "{id}");
         }
         // Y cada cosa se distingue de las demás al cambiar una por otra.
-        for slot in [Slot::Head, Slot::Body] {
+        for slot in [Slot::Head, Slot::Body, Slot::Torso, Slot::Hands] {
             let codes: std::collections::HashSet<u32> = catalog::of(slot).iter().map(|i| crate::rite::code(i.id)).collect();
             assert_eq!(codes.len(), catalog::of(slot).len(), "{slot:?}");
         }

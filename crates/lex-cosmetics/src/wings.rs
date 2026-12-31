@@ -6,10 +6,11 @@ use std::f32::consts::TAU;
 
 use crate::craft::*;
 use crate::dance::{self, Dance, Piece};
-use crate::formula::{M, life, sin, var};
+use crate::formula::{M, sin, var};
 use crate::model::{ACROSS, Bone, Model, Paint, Rgba, Spot, V3};
 use crate::paint::*;
 
+mod shed;
 mod small;
 
 /// Píxeles por unidad: el grano de los modelos buenos de Minecraft.
@@ -33,14 +34,10 @@ fn blade_bone(k: f32) -> V3 {
 /// Lo que hace cada ala; 1 la izquierda, −1 la derecha.
 type Moves = dyn Fn(f32) -> Dance;
 
-/// Un temblor corto, distinto para cada pieza.
-fn tremble(d: &Dance, i: usize, degrees: f32) -> M {
-    var("z") * sin(life() * (2700 + (i * 7 % 5) * 160) as f32 + (i * 73 % 360) as f32) * (degrees * d.shake)
-}
-
 /// El hombro: lleva la postura del ala entera, y se rezaga al girar.
 fn shoulder<'a>(m: &'a mut Model, k: f32, name: &str, at: V3, d: &Dance) -> &'a mut Bone {
-    let lasts = format!("variable.lex_sl = {:.1};", d.lasts);
+    // Las que solo aletean no hacen nada más: les dura un instante.
+    let lasts = format!("variable.lex_sl = {:.2};", d.lasts.max(0.01));
     for line in std::iter::once(lasts).chain(d.before.iter().map(|(i, sum)| format!("variable.lex_o{i} = {sum};"))) {
         if !m.before.contains(&line) {
             m.before.push(line);
@@ -48,9 +45,9 @@ fn shoulder<'a>(m: &'a mut Model, k: f32, name: &str, at: V3, d: &Dance) -> &'a 
     }
     let b = m.bone(name, "lexAlas", at);
     b.rotates(
-        &d.pitch + tremble(d, 1, 1.3),
+        d.pitch.clone(),
         &d.close * -k + var("r1") * 0.7,
-        (&d.raise + var("h1") * d.bounce + tremble(d, 2, 1.6)) * -k + var("r1") * 0.55,
+        (&d.raise + var("h1") * d.bounce) * -k + var("r1") * 0.55,
     );
     b.moves(&d.shift[0] * (k * ACROSS), d.shift[1].clone(), d.shift[2].clone());
     if d.whole != M::N(1.0) {
@@ -61,7 +58,7 @@ fn shoulder<'a>(m: &'a mut Model, k: f32, name: &str, at: V3, d: &Dance) -> &'a 
 /// El codo sigue al hombro con retraso.
 fn elbow<'a>(m: &'a mut Model, k: f32, name: &str, parent: &str, at: V3, d: &Dance) -> &'a mut Bone {
     let b = m.bone(name, parent, at);
-    b.rotates("", (&d.back + var("h2") * (0.3 * d.bounce)) * -k, (&d.fold + (var("h2") - var("h1")) * (0.6 * d.bounce) + tremble(d, 3, 1.8)) * -k);
+    b.rotates("", (&d.back + var("h2") * (0.3 * d.bounce)) * -k, (&d.fold + (var("h2") - var("h1")) * (0.6 * d.bounce)) * -k);
     b
 }
 
@@ -89,8 +86,8 @@ fn piece<'a>(m: &'a mut Model, name: &str, parent: &str, at: V3, p: Piece, to: P
     }
     b.rotates(
         (d.twist)(p),
-        ((d.bend)(p) * soft.max(0.35) - &give * 0.55 + tremble(d, 4 + p.i, 1.3 + soft * 2.6)) * -k,
-        ((d.fan)(p) * to.fan - (d.shut)(p) * to.shut + (d.swing)(p) + give + tremble(d, 9 + p.i, 1.1 + soft * 2.2)) * -k + var("r3") * 0.3,
+        ((d.bend)(p) * soft.max(0.35) - &give * 0.55) * -k,
+        ((d.fan)(p) * to.fan - (d.shut)(p) * to.shut + (d.swing)(p) + give) * -k + var("r3") * 0.3,
     );
     let (s, c) = to.angle.to_radians().sin_cos();
     let out = (d.out)(p);
@@ -489,7 +486,7 @@ fn tail(m: &mut Model, look: Plume, count: usize, long: f32, wide: f32) {
         let off = i as f32 - mid;
         let at = [off * 1.1, 13.2, 2.6];
         let b = m.bone(&format!("lexCola{i}"), "body", at);
-        b.rotates(format!("10 + variable.lex_v * 34 + math.clamp(variable.lex_f, -6, 20) * 2.4 + math.sin(variable.lex_p * 0.7 + {}) * 9 + variable.lex_z * math.sin(query.life_time * 2500 + {0}) * 3", i * 50), format!("variable.lex_r2 * 0.6 + math.sin(variable.lex_b * 0.5 + {}) * 5", i * 70), format!("{:.1} + variable.lex_r2 * 0.5 + math.sin(variable.lex_b * 0.66 + {}) * 6", off * -9.0, i * 40));
+        b.rotates(format!("10 + variable.lex_v * 34 + math.clamp(variable.lex_f, -6, 20) * 2.4 + math.sin(variable.lex_p * 0.7 + {}) * 9", i * 50), format!("variable.lex_r2 * 0.6 + math.sin(variable.lex_b * 0.5 + {}) * 5", i * 70), format!("{:.1} + variable.lex_r2 * 0.5 + math.sin(variable.lex_b * 0.66 + {}) * 6", off * -9.0, i * 40));
         b.scales("(variable.lex_cape ?? 0) > 0 ? 0 : 1");
         let plane = Plane { at, side: 1.0 };
         look.put(&plane, b, [0.0, 0.0], -90.0, long - off.abs() * 2.0, wide, i as f32 * 0.1, 0.0, 130 + i as u32);
@@ -807,10 +804,10 @@ macro_rules! wing {
 
 pub static ALL: [Wing; 39] = [
     wing!("wings-dragon", "Dragón esmeralda", 1, membrane_wing(&DRAGON, FOREST, &dance::emerald)),
-    wing!("wings-ender", "Dragón del End", 8, membrane_wing(&DRAGON, ENDER, &dance::ender)),
+    wing!("wings-ender", "Dragón del End", 8, shed::vanishing(membrane_wing(&DRAGON, ENDER, &dance::ender))),
     wing!("wings-crimson", "Dragón carmesí", 1, membrane_wing(&DRAGON, CRIMSON, &dance::crimson)),
-    wing!("wings-magma", "Dragón de lava", 8, membrane_wing(&DRAGON, LAVA, &dance::lava)),
-    wing!("wings-frost", "Dragón de hielo", 1, membrane_wing(&DRAGON, FROST, &dance::frost)),
+    wing!("wings-magma", "Dragón de lava", 8, shed::dripping(membrane_wing(&DRAGON, LAVA, &dance::lava), &DRAGON)),
+    wing!("wings-frost", "Dragón de hielo", 1, shed::snowy(membrane_wing(&DRAGON, FROST, &dance::frost), &DRAGON, FROST.thick, [0.3, 0.6], 16)),
     wing!("wings-end", "Dragón estelar", 8, membrane_wing(&DRAGON, STELLAR, &dance::stellar)),
     wing!("wings-demon", "Demonio", 1, membrane_wing(&DEMON, DEVIL, &dance::demon)),
     wing!("wings-vampire", "Vampiro", 1, membrane_wing(&DEMON, VAMPIRE, &dance::vampire)),
@@ -818,7 +815,7 @@ pub static ALL: [Wing; 39] = [
     wing!("wings-angel", "Ángel", 1, feather_wing(ANGEL, WHITE_PLUME, WHITE_PLUME, Shade::new(WHITE).base(0.62).noise(0.3), &dance::angel)),
     wing!("wings-seraph", "Serafín", 1, seraph()),
     wing!("wings-gold", "Arcángel dorado", 6, feather_wing(ANGEL, GOLDEN, WHITE_PLUME, Shade::new(GOLD).base(0.6), &dance::gold)),
-    wing!("wings-fallen", "Ángel caído", 1, feather_wing(ANGEL, FALLEN, FALLEN, Shade::new(COAL).base(0.45), &dance::fallen)),
+    wing!("wings-fallen", "Ángel caído", 1, shed::moulting(feather_wing(ANGEL, FALLEN, FALLEN, Shade::new(COAL).base(0.45), &dance::fallen), FALLEN)),
     wing!("wings-raven", "Cuervo", 1, feather_wing(Fan { angles: [20.0, -82.0], long: [12.0, 15.5, 12.0], count: 9, wide: 3.0, ..ANGEL }, RAVEN, RAVEN, Shade::new(RAVEN.body).base(0.5), &dance::raven)),
     wing!("wings-death", "Muerte", 1, feather_wing(Fan { angles: [-46.0, -98.0], long: [21.0, 25.0, 20.0], count: 7, wide: 3.2, second: [17.0, 10.0], raise: 1.8, size: 0.8 }, DEATH, DEATH, Shade::new(COAL).base(0.32), &dance::death)),
     wing!("wings-phoenix", "Fénix", 8, {
@@ -827,7 +824,7 @@ pub static ALL: [Wing; 39] = [
         m
     }),
     wing!("wings-eagle", "Águila", 1, feather_wing(Fan { angles: [16.0, -80.0], long: [12.0, 15.5, 12.0], ..ANGEL }, EAGLE, EAGLE, Shade::new(EAGLE.body).base(0.55), &dance::eagle)),
-    wing!("wings-storm", "Tormenta", 8, feather_wing(Fan { angles: [26.0, -78.0], long: [12.5, 15.5, 11.5], count: 9, wide: 2.9, ..ANGEL }, STORM, STORM, Shade::new(STORM.body).base(0.5), &dance::storm)),
+    wing!("wings-storm", "Tormenta", 8, shed::charged(feather_wing(Fan { angles: [26.0, -78.0], long: [12.5, 15.5, 11.5], count: 9, wide: 2.9, ..ANGEL }, STORM, STORM, Shade::new(STORM.body).base(0.5), &dance::storm))),
     wing!("wings-rgb", "Arcoíris RGB", 16, feather_wing(ANGEL, PRISM, PRISM, Shade::new(Ramp([0x8E3BE8, 0xB04DF0, 0xD062F2, 0xE97CEB, 0xF7A0EE, 0xFFD0F7])).base(0.6), &dance::rgb)),
     wing!("wings-amethyst", "Amatista", 1, crystals(Ramp([0x3B1566, 0x5D2596, 0x8240C8, 0xAA67EC, 0xD39CFF, 0xF8E6FF]), None, &[(52.0, 10.0, 2.8), (29.0, 14.0, 3.5), (6.0, 15.0, 3.5), (-17.0, 13.0, 3.1), (-41.0, 10.0, 2.7), (-66.0, 8.0, 2.3)], &dance::amethyst)),
     wing!("wings-earth", "Tierra viva", 1, crystals(Ramp([0x0B5E3A, 0x12905A, 0x22C27C, 0x5CE8A2, 0xA6FBCB, 0xEFFFF6]), Some(Ramp([0x2B2E34, 0x3D4148, 0x52575F, 0x6A7079, 0x888F98, 0xAEB4BB])), &[(48.0, 11.5, 3.0), (22.0, 15.0, 3.6), (-4.0, 15.0, 3.5), (-31.0, 12.0, 3.0), (-60.0, 9.0, 2.6)], &dance::earth)),

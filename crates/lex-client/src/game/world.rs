@@ -9,13 +9,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use lex_core::channel::{self, flag};
+use lex_cosmetics::arms::Tool;
 use lex_cosmetics::catalog::{self, Slot};
 use lex_cosmetics::sparks::CHEST;
 use lex_ui::hud::{MATERIALS, Piece};
 
 use super::parts::{self, Look, PLAYING, Who};
-use super::sounds;
-use super::tags::Tag;
+use super::arrows::Arrows;
+use super::tags::{self, Tag};
+use super::{hands, sounds, weapons};
 
 #[derive(Clone, Debug)]
 pub struct Player {
@@ -183,6 +185,8 @@ pub struct Strike {
     pub serial: u32,
     pub pos: [f32; 3],
     pub size: f32,
+    /// El del arma con la que ha sido, si lleva el suyo: su número entre los golpes.
+    pub look: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -236,6 +240,7 @@ pub struct World {
     died: f64,
     /// El juego informa también de quien queda a tu espalda.
     pub sees_all: bool,
+    pub arrows: Arrows,
 }
 
 /// Un golpe cuenta como tuyo si acababas de hacer clic, con margen para el ping.
@@ -264,10 +269,10 @@ const BLANK: f64 = 0.1;
 /// El juego enseña el marcador que va bajo el nombre desde más cerca que esto.
 const BELOW_FROM: f32 = 9.95;
 
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(super) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn length(v: [f32; 3]) -> f32 {
+pub(super) fn length(v: [f32; 3]) -> f32 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
@@ -278,7 +283,7 @@ fn direction(pitch: f32, yaw: f32) -> [f32; 3] {
 }
 
 /// A qué distancia entra una línea en la caja de un jugador, si pasa por ella.
-fn enters(eyes: [f32; 3], way: [f32; 3], feet: [f32; 3]) -> Option<f32> {
+pub(super) fn enters(eyes: [f32; 3], way: [f32; 3], feet: [f32; 3]) -> Option<f32> {
     let [low, high] = body(feet);
     let (mut near, mut far) = (0.0f32, f32::MAX);
     for i in 0..3 {
@@ -289,7 +294,7 @@ fn enters(eyes: [f32; 3], way: [f32; 3], feet: [f32; 3]) -> Option<f32> {
     }
     (near <= far && far < 1e6).then_some(near)
 }
-fn body(feet: [f32; 3]) -> [[f32; 3]; 2] {
+pub(super) fn body(feet: [f32; 3]) -> [[f32; 3]; 2] {
     [[feet[0] - 0.3, feet[1], feet[2] - 0.3], [feet[0] + 0.3, feet[1] + 1.8, feet[2] + 0.3]]
 }
 
@@ -343,7 +348,7 @@ impl Default for Combat {
 
 impl Default for World {
     fn default() -> Self {
-        World { players: Vec::new(), me: None, combat: Combat::default(), events: Vec::new(), plates: true, own_plate: false, estimate: true, company: false, sends_health: false, most: 0.0, roster: HashSet::new(), people: HashMap::new(), moved: None, died: -99.0, sees_all: false }
+        World { players: Vec::new(), me: None, combat: Combat::default(), events: Vec::new(), plates: true, own_plate: false, estimate: true, company: false, sends_health: false, most: 0.0, roster: HashSet::new(), people: HashMap::new(), moved: None, died: -99.0, sees_all: false, arrows: Arrows::default() }
     }
 }
 
@@ -871,6 +876,9 @@ impl World {
     /// Alguien acaba de recibir un golpe.
     fn struck(&mut self, now: f64, i: usize) {
         let Some(distance) = self.mine(now, i) else {
+            if let Some((bow, at)) = self.arrows.hits(now, self.players[i].pos) {
+                return self.pierced(now, i, bow, at);
+            }
             // Se lo ha dado otro después que tú: si cae pronto, aún es de los dos.
             let near = |o: &Player| o.actor != self.players[i].actor && o.alive && now - o.seen < 0.5 && length(sub(o.pos, self.players[i].pos)) < 4.5;
             if self.players.iter().any(near) {
@@ -916,19 +924,43 @@ impl World {
         self.strike(now, i, seen);
     }
 
-    /// Enseña un golpe a ese jugador.
-    fn strike(&mut self, now: f64, i: usize, (pos, size): ([f32; 3], f32)) {
+    /// Le ha dado ahí una flecha tuya, de un arco con ese diseño. Se ve como un golpe, pero
+    /// ni suma al combo ni suena igual: el juego ya tiene su sonido para eso.
+    fn pierced(&mut self, now: f64, i: usize, bow: usize, at: [f32; 3]) {
+        self.players[i].mine = now;
+        self.combat.target = Some(self.players[i].actor);
+        self.show(now, i, ([at[0], at[1] - CHEST, at[2]], 1.0), weapons::hit(Tool::Bow, bow));
+        self.fight(now);
+        self.events.push(Event::Hit);
+    }
+
+    /// El arco que llevas en la mano, por su diseño, y si lo estás tensando.
+    pub fn bow(&mut self, now: f64, pulling: bool, bow: Option<usize>) {
+        if let Some(m) = self.me.as_ref().filter(|m| now - m.seen < 2.0) {
+            self.arrows.pull(now, pulling, bow, m.eyes(), direction(m.pitch, m.yaw));
+        }
+    }
+
+    /// Un golpe tuyo a ese jugador, con lo que llevas en la mano.
+    fn strike(&mut self, now: f64, i: usize, place: ([f32; 3], f32)) {
         if let Some(m) = &self.me {
             sounds::blow(now, m.pos, self.players[i].pos);
         }
+        if self.show(now, i, place, weapons::in_hand()) {
+            sounds::strike();
+        }
+    }
+
+    /// Lo enseña, si no acaba de enseñarse otro sobre él.
+    fn show(&mut self, now: f64, i: usize, (pos, size): ([f32; 3], f32), look: Option<usize>) -> bool {
         if now - self.players[i].shown < EVERY {
-            return;
+            return false;
         }
         self.players[i].shown = now;
         let c = &mut self.combat;
-        (c.strike, c.strike_at) = (Strike { serial: c.strike.serial + 1, pos, size }, now);
+        (c.strike, c.strike_at) = (Strike { serial: c.strike.serial + 1, pos, size, look }, now);
         self.events.push(Event::Strike);
-        sounds::strike();
+        true
     }
 
     fn killed(&mut self, now: f64, mut pos: [f32; 3], i: usize) {
@@ -958,7 +990,7 @@ impl World {
     pub fn pretend_hit(&mut self, offset: [f32; 3]) {
         if let Some(m) = &self.me {
             let pos = std::array::from_fn(|i| m.pos[i] + offset[i]);
-            self.combat.strike = Strike { serial: self.combat.strike.serial + 1, pos, size: 1.0 };
+            self.combat.strike = Strike { serial: self.combat.strike.serial + 1, pos, size: 1.0, look: weapons::in_hand() };
         }
     }
 
@@ -1041,7 +1073,7 @@ impl World {
 static WORLD: Mutex<Option<World>> = Mutex::new(None);
 /// Cosmético puesto en cada ranura: 0 lo que traiga el pack, 1 ninguno, y desde
 /// ahí el número del suyo más dos.
-pub static EQUIPPED: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+pub static EQUIPPED: [AtomicU32; Slot::ALL.len()] = [const { AtomicU32::new(0) }; Slot::ALL.len()];
 /// Valores de los módulos para el pack (los bits de 1 + valor).
 static VALUES: [[AtomicU32; 4]; channel::value::COUNT] = [const { [const { AtomicU32::new(0) }; 4] }; channel::value::COUNT];
 
@@ -1086,7 +1118,7 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
                 let look = who.filter(|_| mine || w.due(now, actor, a.get(channel::FAR).copied().unwrap_or(0.0))).and_then(parts::look);
                 let plate = w.player(now, actor, a, who, look);
                 if w.unread(now, actor) {
-                    w.tagged(now, actor, super::tags::of(actor).unwrap_or_default());
+                    w.tagged(now, actor, tags::of(actor).unwrap_or_default());
                 }
                 (plate, w.combat.kill.serial, w.me.as_ref().map_or(0.0, |m| m.hurt))
             });
@@ -1100,12 +1132,14 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
         }
         channel::LOCAL => {
             // Es tu jugador, y estamos en el hilo del juego que lo prepara.
-            unsafe { super::hands::see(actor) };
+            unsafe { hands::see(actor) };
             super::effects::see(actor);
             super::crowd::me(actor);
+            let bow = (hands::tool() == Some(Tool::Bow)).then(|| weapons::design(Tool::Bow, true));
             with(|w| {
                 let now = crate::now();
                 w.local(now, a);
+                w.bow(now, a.get(9).is_some_and(|left| *left > 0.0), bow);
                 w.unseen(now, parts::look);
                 w.me.as_ref().map_or(0.0, |m| m.hurt)
             })
@@ -1113,6 +1147,11 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
         channel::EQUIPPED => {
             #[cfg(feature = "dev")]
             crate::dev::doll(actor);
+            // Las armas preguntan por sí mismas, y ellas dicen si están en tu mano.
+            if index(1) == 2 {
+                let mine = a.get(2).is_some_and(|m| *m != 0.0);
+                return Slot::ALL.get(index(0)).and_then(|s| s.tool()).map_or(0.0, |t| weapons::design(t, mine) as f32);
+            }
             // Un muñeco que es de otro, como el de quién te ha eliminado, va sin nada
             // tuyo. Los del menú no son de nadie: llevan lo que tienes puesto.
             if actor != 0 && with(|w| w.me.as_ref().is_some_and(|m| crate::now() - m.seen < 60.0 && m.actor != actor)) {
@@ -1125,6 +1164,8 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
             }
             match (index(1), on, Slot::ALL.get(index(0))) {
                 (0, 2.., Some(Slot::Trail)) if super::swirls::no_trail() => 1.0,
+                // Si el arma lleva su propio golpe, ese.
+                (0, _, Some(Slot::Hit)) => with(|w| w.combat.strike.look).map_or(on as f32, |i| i as f32 + 2.0),
                 (0, _, _) => on as f32,
                 (1, 2.., Some(slot)) => catalog::picture(*slot, on as usize - 2, a.get(2).copied().unwrap_or(0.0)) as f32,
                 _ => 0.0,
@@ -1132,6 +1173,14 @@ pub fn answer(actor: usize, which: u32, a: &[f32]) -> f32 {
         }
         channel::VALUE => VALUES.get(index(0)).and_then(|v| v.get(index(1))).map_or(0.0, |v| f32::from_bits(v.load(Ordering::Relaxed))),
         channel::POSE => super::pet::pose(index(0)),
+        channel::ARROW => with(|w| match (index(0), a) {
+            (0, [_, x, y, z, ..]) => {
+                let me = w.me.as_ref().map_or(0, |m| m.actor);
+                weapons::arrow(w.arrows.see(crate::now(), actor, [*x, *y, *z], || tags::owned(actor, me))) as f32
+            }
+            (1, _) => w.arrows.tail(actor),
+            _ => 0.0,
+        }),
         channel::KILL | channel::HIT => with(|w| {
             let (c, Some(m)) = (&w.combat, &w.me) else { return 0.0 };
             let (serial, pos) = if which == channel::KILL { (c.kill.serial, c.kill.pos) } else { (c.strike.serial, c.strike.pos) };
@@ -1306,6 +1355,37 @@ mod tests {
     }
 
     /// Lo matas de un golpe y el servidor lo quita antes de contarlo.
+    /// Una flecha tuya que da a alguien se ve donde le da y la baja es tuya, pero no es un
+    /// golpe de los que suman combo.
+    #[test]
+    fn your_arrows_count_too() {
+        let (mut s, me, mut p) = (Stage::new(), me(), peer(2, 12.0));
+        s.frames(5, &me, &[p.clone()]);
+        // La de otro no es cosa tuya.
+        p.hurt = 10.0;
+        s.frames(2, &me, &[p.clone()]);
+        assert_eq!((s.w.combat.strike.serial, s.w.events.len()), (0, 0));
+        p.hurt = 0.0;
+        for i in 0..60 {
+            s.frames(1, &me, &[p.clone()]);
+            s.w.bow(s.t, i < 59, Some(0));
+        }
+        for z in [1.0, 2.0, 4.0] {
+            s.frames(1, &me, &[p.clone()]);
+            s.w.arrows.see(s.t, 9, [0.0, 65.4, z], || None);
+        }
+        p.hurt = 10.0;
+        s.frames(1, &me, &[p.clone()]);
+        let c = &s.w.combat;
+        assert_eq!((c.strike.serial, c.combo, c.target), (1, 0, Some(2)));
+        assert!((c.strike.pos[2] - 11.7).abs() < 0.1 && (c.strike.pos[1] + CHEST - 65.4).abs() < 0.2, "{:?}", c.strike);
+        assert!(s.w.events.contains(&Event::Strike) && s.w.events.contains(&Event::Hit));
+        // Y si cae ahora, es una baja.
+        (p.hurt, p.flags, p.health) = (0.0, 0, 0.0);
+        s.frames(10, &me, &[p]);
+        assert_eq!(s.w.combat.kills, 1);
+    }
+
     #[test]
     fn a_kill_that_the_server_never_counts_as_a_hit() {
         for wait in [2, 200] {

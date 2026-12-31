@@ -85,10 +85,10 @@ pub(super) fn coal() -> Model {
     membrane_wing(&PUP, BLACK, &moves::coal)
 }
 pub(super) fn ember() -> Model {
-    membrane_wing(&PUP, EMBER, &moves::ember)
+    shed::sparkling(membrane_wing(&PUP, EMBER, &moves::ember), &PUP)
 }
 pub(super) fn rime() -> Model {
-    membrane_wing(&PUP, RIME, &moves::rime)
+    shed::snowy(membrane_wing(&PUP, RIME, &moves::rime), &PUP, RIME.thick, [0.08, 0.5], 10)
 }
 pub(super) fn venom() -> Model {
     membrane_wing(&PUP, VENOM, &moves::venom)

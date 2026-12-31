@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::memory::{read, text};
+use super::parts::{Who, unique};
 
 /// Dónde tiene cada jugador los datos que manda el servidor.
 static AT: AtomicU32 = AtomicU32::new(0);
@@ -15,6 +16,9 @@ static AT: AtomicU32 = AtomicU32::new(0);
 const NAME: usize = 4;
 pub const BELOW: usize = 84;
 const TEXT: usize = 0x10;
+/// El de quién ha tirado algo, y la clase de dato que es: un número largo.
+const OWNER: usize = 5;
+const LONG: u8 = 7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tag {
@@ -41,6 +45,13 @@ pub fn item(actor: usize, which: usize, kind: u8) -> Option<usize> {
     let one: usize = read(first + which * 8)?;
     let [head] = read::<[u32; 1]>(one + 8)?;
     (head as u8 == kind && (head >> 16) as usize == which).then_some(one + TEXT)
+}
+
+/// Si una flecha es de ese jugador, cuando el servidor lo dice.
+pub fn owned(arrow: usize, by: usize) -> Option<bool> {
+    let owner: i64 = read(item(arrow, OWNER, LONG)?)?;
+    let me = unique(Who::of(by)?)?;
+    (!matches!(owner, 0 | -1)).then_some(owner == me)
 }
 
 pub fn of(actor: usize) -> Option<Tag> {

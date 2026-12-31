@@ -1,10 +1,10 @@
 //! La forja: piezas en cualquier dirección. Cuernos que siguen una curva, aros,
 //! placas recortadas y giradas, llamas y dibujos hechos con letras.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::craft::{P2, Plane, Shade};
-use crate::model::{Bone, Face, Model, Paint, Rgba, Spot, V3};
+use crate::model::{Bone, Face, Model, Paint, Rgba, Spot, V3, on_face};
 use crate::paint::{CLEAR, Ramp, brush, chance, cloud, lit, rgb, skin};
 
 pub fn plus(a: V3, b: V3) -> V3 {
@@ -164,6 +164,151 @@ fn ring(bone: &mut Bone, center: V3, [u, v]: [V3; 2], n: usize, part: [f32; 2], 
     }
 }
 
+type Turned = Arc<dyn Fn(f32, f32, &Spot) -> Rgba + Send + Sync>;
+/// Un cuerpo de torno: `profile` (altura y radio, de abajo arriba) da la vuelta alrededor
+/// de `at` en `n` caras planas, sin escalones. `open`: se ve también por dentro. `f` recibe
+/// por dónde va la vuelta (0 a la izquierda del jugador, 0,25 detrás), la altura y el punto.
+pub fn lathe(bone: &mut Bone, at: V3, profile: &[P2], n: usize, open: bool, f: impl Fn(f32, f32, &Spot) -> Rgba + Send + Sync + 'static) {
+    turned(bone, at, profile, n, open, Arc::new(f));
+}
+fn turned(bone: &mut Bone, at: V3, profile: &[P2], n: usize, open: bool, f: Turned) {
+    let half = (std::f32::consts::PI / n as f32).tan();
+    for i in 0..n {
+        let a = (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        for w in profile.windows(2) {
+            let ([y0, r0], [y1, r1]) = (w[0], w[1]);
+            let (p, q) = (plus(at, [c * r0, y0, s * r0]), plus(at, [c * r1, y1, s * r1]));
+            let l = long(minus(q, p));
+            let g = f.clone();
+            let paint = brush(move |v| {
+                let (x, t) = (v.at[0] - p[0], ((v.at[1] - p[1]) / l).clamp(0.0, 1.0));
+                let r = r0 + (r1 - r0) * t;
+                // Cada cara se estrecha con el radio: sin picos en las juntas.
+                if x.abs() > half * r + 0.06 { CLEAR } else { g(((a - (x / r.max(0.01)).atan()) / std::f32::consts::TAU).rem_euclid(1.0), y0 + (y1 - y0) * t, v) }
+            });
+            beam(bone, p, q, [c * (y1 - y0), r0 - r1, s * (y1 - y0)], [2.0 * half * r0.max(r1), 0.1], 0.0, &paint);
+            bone.only(if open { &[Face::South, Face::North] } else { &[Face::South] });
+        }
+    }
+}
+
+type Skin = Arc<dyn Fn(f32, f32, f32, &Spot) -> Rgba + Send + Sync>;
+/// Un tubo que sigue `line` (cada punto con su radio) en `n` caras planas que se estrechan
+/// con él: sin escalones, y en punta donde el radio es cero. `side`: hacia dónde cae el
+/// principio de la vuelta. `f` recibe por dónde va la vuelta, lo recorrido, el radio y el
+/// punto.
+pub fn tube(bone: &mut Bone, line: &[(V3, f32)], side: V3, n: usize, f: impl Fn(f32, f32, f32, &Spot) -> Rgba + Send + Sync + 'static) {
+    piped(bone, line, side, n, Arc::new(f));
+}
+fn piped(bone: &mut Bone, line: &[(V3, f32)], side: V3, n: usize, f: Skin) {
+    let last = line.len() - 1;
+    let way = |i: usize| unit(minus(line[i + 1].0, line[i].0));
+    // El corte de cada junta reparte el ángulo entre sus dos trozos, sin retorcerse.
+    let mut u = side;
+    let cuts: Vec<[V3; 2]> = (0..=last)
+        .map(|i| {
+            let d = if i == 0 { way(0) } else if i == last { way(last - 1) } else { unit(plus(way(i - 1), way(i))) };
+            u = unit(minus(u, times(d, dot(u, d))));
+            [u, cross(d, u)]
+        })
+        .collect();
+    let half = (std::f32::consts::PI / n as f32).tan();
+    let mut from = 0.0;
+    for i in 0..last {
+        let ((o, r0), (e, r1)) = (line[i], line[i + 1]);
+        let far = long(minus(e, o));
+        for j in 0..n {
+            let a = (j as f32 + 0.5) / n as f32 * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            let out = |[u, v]: [V3; 2]| plus(times(u, c), times(v, s));
+            let (p, q) = (plus(o, times(out(cuts[i]), r0)), plus(e, times(out(cuts[i + 1]), r1)));
+            let l = long(minus(q, p));
+            let (g, start) = (f.clone(), from);
+            let paint = brush(move |v| {
+                let (x, t) = (v.at[0] - p[0], ((v.at[1] - p[1]) / l).clamp(0.0, 1.0));
+                let r = r0 + (r1 - r0) * t;
+                if x.abs() > half * r + 0.06 { CLEAR } else { g(((a + (x / r.max(0.01)).atan()) / std::f32::consts::TAU).rem_euclid(1.0), start + far * t, r, v) }
+            });
+            beam(bone, p, q, plus(out(cuts[i]), out(cuts[i + 1])), [2.0 * half * r0.max(r1), 0.1], 0.0, &paint);
+            bone.only(&[Face::South]);
+        }
+        from += far;
+    }
+}
+
+type Flat = Arc<dyn Fn(f32, f32, &Spot) -> Rgba + Send + Sync>;
+
+/// Una cara plana de cuatro esquinas (tres, si `c` y `d` son la misma). El canto de `a` a `b`
+/// sale recto y limpio, sin escalones; `out`, hacia qué lado mira. `f` recibe lo que se aparta
+/// de ese canto (0 en él, 1 en el de enfrente) y lo recorrido de `a` a `b`, de 0 a 1.
+pub fn facet(bone: &mut Bone, corners: [V3; 4], out: V3, f: impl Fn(f32, f32, &Spot) -> Rgba + Send + Sync + 'static) {
+    tile(bone, corners, out, Arc::new(f));
+}
+fn tile(bone: &mut Bone, [a, b, c, d]: [V3; 4], out: V3, f: Flat) {
+    let (l, y) = (long(minus(b, a)), unit(minus(b, a)));
+    let mut z = cross(y, minus(plus(c, d), times(a, 2.0)));
+    if dot(z, out) < 0.0 {
+        z = times(z, -1.0);
+    }
+    let x = cross(y, unit(z));
+    let flat = |p: V3| [dot(minus(p, a), x), dot(minus(p, a), y)];
+    let (c, d) = (flat(c), flat(d));
+    let side = if c[0] + d[0] < 0.0 { -1.0 } else { 1.0 };
+    let low = [c[0].min(d[0]).min(0.0), c[1].min(d[1]).min(0.0)];
+    let high = [c[0].max(d[0]).max(0.0), c[1].max(d[1]).max(l)];
+    // Cuánto queda por dentro del lado que va de `p` a `q`.
+    let inside = move |p: P2, q: P2, at: P2| {
+        let (u, v) = ([q[0] - p[0], q[1] - p[1]], [at[0] - p[0], at[1] - p[1]]);
+        let n = u[0].hypot(u[1]);
+        if n < 1e-3 { 9.0 } else { (u[1] * v[0] - u[0] * v[1]) / n * side }
+    };
+    let paint = brush(move |s| {
+        let p = [s.at[0] - a[0], s.at[1] - a[1]];
+        let (from, far) = (p[0] * side, inside([0.0, l], c, p).min(inside(d, [0.0, 0.0], p)));
+        let across = inside(c, d, p);
+        if far < -0.07 || across < -0.07 {
+            return CLEAR;
+        }
+        let wide = if across > 8.9 { from / (c[0] * side).max(0.01) } else { from / (from + across.max(0.0)).max(0.01) };
+        f(wide.clamp(0.0, 1.0), (p[1] / l).clamp(0.0, 1.0), s)
+    });
+    bone.cube([a[0] + low[0], a[1] + low[1], a[2] - 0.1], [high[0] - low[0], high[1] - low[1], 0.1], &paint).spun(a, aim(y, z)).only(&[Face::South]);
+}
+
+/// Una hoja con filo: corte en rombo, los dos cantos hacia `side` y al revés, y el nervio en
+/// `ridge` (−1 a 1). `line`: punto, ancho y grueso. `f` recibe dónde cae a lo ancho (1 es el
+/// canto de `side`), lo recorrido desde el principio y si es la cara de arriba.
+pub fn blade(bone: &mut Bone, line: &[(V3, f32, f32)], side: V3, ridge: f32, f: impl Fn(f32, f32, bool, &Spot) -> Rgba + Send + Sync + 'static) {
+    let f: Arc<dyn Fn(f32, f32, bool, &Spot) -> Rgba + Send + Sync> = Arc::new(f);
+    let last = line.len() - 1;
+    let way = |i: usize| unit(minus(line[i + 1].0, line[i].0));
+    // En cada junta: los dos cantos y las dos caras del nervio.
+    let cuts: Vec<[V3; 4]> = (0..=last)
+        .map(|i| {
+            let d = if i == 0 { way(0) } else if i == last { way(last - 1) } else { unit(plus(way(i - 1), way(i))) };
+            let u = unit(minus(side, times(d, dot(side, d))));
+            let (o, wide, thick) = line[i];
+            let (v, spine) = (cross(d, u), plus(o, times(u, wide / 2.0 * ridge)));
+            [plus(o, times(u, wide / 2.0)), minus(o, times(u, wide / 2.0)), plus(spine, times(v, thick / 2.0)), minus(spine, times(v, thick / 2.0))]
+        })
+        .collect();
+    let mut from = 0.0;
+    for i in 0..last {
+        let (p, q) = (cuts[i], cuts[i + 1]);
+        let l = long(minus(line[i + 1].0, line[i].0));
+        let up = minus(p[2], p[3]);
+        for (e, k) in [(0usize, 1.0f32), (1, -1.0)] {
+            for top in [true, false] {
+                let r = if top { 2 } else { 3 };
+                let (g, start) = (f.clone(), from);
+                tile(bone, [p[e], q[e], q[r], p[r]], if top { up } else { times(up, -1.0) }, Arc::new(move |s, t, spot| g(k + (ridge - k) * s, start + l * t, top, spot)));
+            }
+        }
+        from += l;
+    }
+}
+
 /// Una placa con la silueta que dé `f`, dibujada de frente (`x` a lo ancho e `y`
 /// hacia arriba desde `at`) y luego girada sobre ese punto. `z`: cuánto se
 /// adelanta (con menos de 0) antes de girar.
@@ -212,6 +357,198 @@ pub fn together(bone: &mut Bone, at: V3, turn: V3, f: impl FnOnce(&mut Bone)) {
     f(bone);
     for c in &mut bone.cubes[from..] {
         (c.pivot, c.rotation) = (at, turn);
+    }
+}
+
+/// Más claro (con más de 0) o más oscuro. Lo que brilla se queda como está.
+pub fn lighter(c: Rgba, k: f32) -> Rgba {
+    if c[3] < 255 {
+        return c;
+    }
+    let f = |v: u8| if k > 0.0 { v as f32 + (255.0 - v as f32) * k * 0.6 } else { v as f32 * (1.0 + k) } as u8;
+    [f(c[0]), f(c[1]), f(c[2]), c[3]]
+}
+
+/// Lo que hay en cada cubito de una talla: aire, algo que no se dibuja pero tapa, o material.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Bit {
+    Air,
+    Core,
+    Full,
+}
+/// Las casillas vacías que se admiten en una lámina con tal de ahorrarse otra.
+const SPARE: i32 = 56;
+struct Block {
+    low: V3,
+    cell: f32,
+    n: [i32; 3],
+    bits: Vec<Bit>,
+}
+impl Block {
+    fn at(&self, c: [i32; 3]) -> Bit {
+        if (0..3).any(|i| c[i] < 0 || c[i] >= self.n[i]) { Bit::Air } else { self.bits[((c[2] * self.n[1] + c[1]) * self.n[0] + c[0]) as usize] }
+    }
+    /// La luz de un punto de una cara: los cantos que dan al aire, claros por arriba y oscuros
+    /// por abajo; junto a lo que sobresale, sombra.
+    fn light(&self, c: [i32; 3], [axis, u, v]: [usize; 3], way: i32, at: V3) -> f32 {
+        let mut light = match (axis, way) {
+            (1, 1) => 0.12,
+            (1, _) => -0.24,
+            (0, _) => -0.06,
+            _ => 0.0,
+        };
+        for t in [u, v] {
+            let x = (at[t] - self.low[t]) / self.cell - c[t] as f32;
+            for to in [1, -1] {
+                let near = if to > 0 { 1.0 - x } else { x };
+                let mut beside = c;
+                beside[t] += to;
+                let mut above = beside;
+                above[axis] += way;
+                light += if self.at(above) != Bit::Air {
+                    if t == 1 && to > 0 { -0.36 + near * 0.16 } else { -0.2 + near * 0.14 }
+                } else if self.at(beside) == Bit::Air && near <= 0.5 {
+                    match (t, to) {
+                        (1, 1) => 0.28,
+                        (1, _) => -0.14,
+                        (2, -1) => 0.16,
+                        _ => 0.07,
+                    }
+                } else {
+                    0.0
+                };
+            }
+        }
+        light.clamp(-0.6, 0.5)
+    }
+}
+/// Una talla de cubitos de lado `cell` entre `low` y `high`. `what` dice qué hay en el centro
+/// de cada uno, y `f` pinta un punto de dentro del cubito según la cara por la que se ve.
+/// Solo se ponen las caras que dan al aire, juntas las que quedan al ras.
+pub fn voxels(bone: &mut Bone, area: [V3; 2], cell: f32, what: impl Fn(V3) -> Bit, f: impl Fn(V3, Face) -> Rgba + Send + Sync + 'static) {
+    voxels_with(bone, area, cell, SPARE, &what, false, Arc::new(move |p, face, _| f(p, face)));
+}
+/// Cómo se pinta un cubito: un punto de dentro, la cara por la que se ve y el momento.
+pub type Skinned = Arc<dyn Fn(V3, Face, f32) -> Rgba + Send + Sync>;
+/// Lo mismo, diciendo cuántas casillas vacías se admiten en una lámina (`spare`) y si el
+/// dibujo cambia de un momento a otro (`live`).
+pub fn voxels_with(bone: &mut Bone, [low, high]: [V3; 2], cell: f32, spare: i32, what: &dyn Fn(V3) -> Bit, live: bool, f: Skinned) {
+    let n: [i32; 3] = std::array::from_fn(|i| ((high[i] - low[i]) / cell).round() as i32);
+    let mut bits = Vec::with_capacity((n[0] * n[1] * n[2]) as usize);
+    let mut full: Vec<[i32; 3]> = Vec::new();
+    for z in 0..n[2] {
+        for y in 0..n[1] {
+            for x in 0..n[0] {
+                let c = [x, y, z];
+                let b = what(std::array::from_fn(|i| low[i] + (c[i] as f32 + 0.5) * cell));
+                if b == Bit::Full {
+                    full.push(c);
+                }
+                bits.push(b);
+            }
+        }
+    }
+    let block = Arc::new(Block { low, cell, n, bits });
+    for (face, axis, way) in [(Face::North, 2, -1), (Face::South, 2, 1), (Face::East, 0, 1), (Face::West, 0, -1), (Face::Up, 1, 1), (Face::Down, 1, -1)] {
+        let (u, v) = [(2, 1), (0, 2), (0, 1)][axis];
+        let mut open: Vec<Vec<[i32; 2]>> = vec![Vec::new(); n[axis] as usize];
+        for c in &full {
+            let mut d = *c;
+            d[axis] += way;
+            if block.at(d) == Bit::Air {
+                open[c[axis] as usize].push([c[u], c[v]]);
+            }
+        }
+        for (layer, cells) in open.into_iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+            // Las manchas de caras seguidas, cada una con su número.
+            let place = |[i, j]: [i32; 2]| (j * n[u] + i) as usize;
+            let mut spots = vec![0u16; (n[u] * n[v]) as usize];
+            for c in &cells {
+                spots[place(*c)] = u16::MAX;
+            }
+            let mut areas = Vec::new();
+            for start in cells {
+                if spots[place(start)] != u16::MAX {
+                    continue;
+                }
+                let me = areas.len() as u16 + 1;
+                let (mut from, mut to, mut left) = (start, start, vec![start]);
+                spots[place(start)] = me;
+                while let Some([i, j]) = left.pop() {
+                    from = [from[0].min(i), from[1].min(j)];
+                    to = [to[0].max(i), to[1].max(j)];
+                    for c in [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]] {
+                        if (0..n[u]).contains(&c[0]) && (0..n[v]).contains(&c[1]) && spots[place(c)] == u16::MAX {
+                            spots[place(c)] = me;
+                            left.push(c);
+                        }
+                    }
+                }
+                areas.push((me, from, to));
+            }
+            // Las que caen cerca comparten lámina: menos piezas a cambio de algo de hueco.
+            let room = |from: [i32; 2], to: [i32; 2]| (to[0] - from[0] + 1) * (to[1] - from[1] + 1);
+            let mut names: Vec<u16> = (0..=areas.len() as u16).collect();
+            let mut i = 0;
+            while i < areas.len() {
+                let (mut j, mut grew) = (i + 1, false);
+                while j < areas.len() {
+                    let (a, b) = (areas[i], areas[j]);
+                    let from = [a.1[0].min(b.1[0]), a.1[1].min(b.1[1])];
+                    let to = [a.2[0].max(b.2[0]), a.2[1].max(b.2[1])];
+                    if room(from, to) - room(a.1, a.2) - room(b.1, b.2) > spare {
+                        j += 1;
+                        continue;
+                    }
+                    areas[i] = (a.0, from, to);
+                    for n in names.iter_mut().filter(|n| **n == b.0) {
+                        *n = a.0;
+                    }
+                    areas.swap_remove(j);
+                    grew = true;
+                }
+                if !grew {
+                    i += 1;
+                }
+            }
+            for s in &mut spots {
+                *s = names[*s as usize];
+            }
+            let spots = Arc::new(spots);
+            for (me, from, to) in areas {
+                let (mut origin, mut size) = ([0.0; 3], [0.0; 3]);
+                origin[axis] = low[axis] + (layer as i32 + i32::from(way > 0)) as f32 * cell;
+                for (t, k) in [(u, 0), (v, 1)] {
+                    origin[t] = low[t] + from[k] as f32 * cell;
+                    size[t] = (to[k] - from[k] + 1) as f32 * cell;
+                }
+                let (block, spots, f) = (block.clone(), spots.clone(), f.clone());
+                let look = move |at: V3, time: f32| -> Rgba {
+                    let mut c = [0; 3];
+                    c[axis] = layer as i32;
+                    for t in [u, v] {
+                        c[t] = (((at[t] - block.low[t]) / block.cell).floor() as i32).clamp(0, block.n[t] - 1);
+                    }
+                    if spots[(c[v] * block.n[u] + c[u]) as usize] != me {
+                        return CLEAR;
+                    }
+                    let mut within = at;
+                    within[axis] -= way as f32 * block.cell * 0.5;
+                    lighter(f(within, face, time), block.light(c, [axis, u, v], way, at))
+                };
+                // Si no cambia se pinta una vez, aunque la textura tenga varios momentos.
+                let done: OnceLock<([i32; 2], Vec<Rgba>)> = OnceLock::new();
+                let paint = brush(move |s| {
+                    let one = |x: i32, y: i32| look(on_face(face, origin, size, (x as f32 + 0.5) / s.w as f32, (y as f32 + 0.5) / s.h as f32), s.time);
+                    if live {
+                        return one(s.x, s.y);
+                    }
+                    let (area, art) = done.get_or_init(|| ([s.w, s.h], (0..s.w * s.h).map(|i| one(i % s.w, i / s.w)).collect()));
+                    if *area == [s.w, s.h] { art[(s.y * s.w + s.x) as usize] } else { one(s.x, s.y) }
+                });
+                bone.cube(origin, size, &paint).only(&[face]);
+            }
+        }
     }
 }
 
@@ -299,6 +636,17 @@ pub fn flame(bone: &mut Bone, at: V3, wide: f32, tall: f32, r: Ramp, seed: u32) 
     }
 }
 
+/// Pelo en mechones acabados en punta: `u`, a lo largo; `v`, de abajo (−1) arriba (1).
+pub fn tufts(r: Ramp, u: f32, v: f32, seed: i32, base: f32) -> Rgba {
+    let (n, t) = ((u / 1.5).floor() as i32, (u / 1.5).rem_euclid(1.0));
+    let side = (t - 0.35 - chance(n, seed, 4) * 0.3).abs() * 2.0;
+    let low = -0.94 + chance(n, seed, 3) * 0.3 + side.powf(1.3) * 0.95;
+    if v < low {
+        return CLEAR;
+    }
+    let strand = chance((u * 4.0).floor() as i32, seed, 7) - 0.5;
+    r.at(base + strand * 0.2 + (1.0 - (v - low) / 0.55).clamp(0.0, 1.0) * 0.28)
+}
 /// Un solo color.
 pub fn plain(c: Rgba) -> Paint {
     brush(move |_| c)

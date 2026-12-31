@@ -15,6 +15,7 @@ use std::time::Duration;
 use lex_cosmetics::body;
 use lex_cosmetics::model::Picture;
 use lex_cosmetics::stage::Skin;
+use lex_core::channel::value;
 use serde::{Deserialize, Serialize};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
@@ -189,8 +190,16 @@ static SKIN: Mutex<Option<Arc<Skin>>> = Mutex::new(None);
 pub fn own_skin() -> Option<Arc<Skin>> {
     SKIN.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
-fn set_own_skin(p: Picture) {
-    *SKIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Skin::new(p)));
+/// `slim`: si los brazos son finos, cuando se sabe seguro.
+fn set_own_skin(p: Picture, slim: Option<bool>) {
+    let mut skin = Skin::new(p);
+    skin.slim = slim.unwrap_or(skin.slim);
+    super::world::set_value(value::ARMS, Some([f32::from(u8::from(skin.slim)), value::EYES_ZERO + skin.eyes, 0.0, 0.0]));
+    *SKIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(skin));
+}
+/// Los brazos que tiene una skin en el juego: lo dice el nombre de su figura.
+fn slim(skin: usize) -> Option<bool> {
+    (0..0x60).filter_map(|i| text(skin + i * 8, 400)).find(|t| t.contains("geometry.")).map(|t| t.contains("Slim"))
 }
 
 /// Una skin entera, tal como la tiene el juego.
@@ -632,7 +641,7 @@ impl Finder {
                 if std::fs::read(&self.skin_file).ok().as_ref() != Some(&png) {
                     _ = lex_core::config::write_atomic(&self.skin_file, &png);
                 }
-                set_own_skin(p);
+                set_own_skin(p, slim(n.skin));
             }
             let face = match (self.faces.get(&id), picture(n.skin)) {
                 (Some((skin, at, f)), Some(now)) if *skin == n.skin && *at == now => Some(*f),
@@ -662,7 +671,7 @@ pub fn start(dir: &Path, stamp: u64) {
         }
         let skin_file = file.with_file_name("skin.png");
         if let Some(p) = std::fs::read(&skin_file).ok().and_then(|b| body::decode(&b)).or_else(|| steve.and_then(|b| body::decode(&b))) {
-            set_own_skin(p);
+            set_own_skin(p, None);
         }
         // Cómo te llamabas la última vez, hasta que se lea la lista.
         if let Some(name) = std::fs::read(skin_file.with_file_name("jugador.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()?["nombre"].as_str().map(clean)) {
