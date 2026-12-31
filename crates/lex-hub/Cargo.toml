@@ -1,0 +1,19 @@
+[package]
+name = "lex-hub"
+description = "El servicio con el que los LeX se ven los cosméticos entre sí"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lex-hub"
+path = "src/main.rs"
+
+[dependencies]
+lex-link.workspace = true
+
+[dev-dependencies]
+lex-cosmetics.workspace = true

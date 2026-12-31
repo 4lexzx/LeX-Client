@@ -1,3 +1,7 @@
 *.log
 /target/
 /dist/
+
+# El servicio compilado para Cloudflare
+crates/lex-hub/worker/lex_hub.wasm
+.wrangler/
