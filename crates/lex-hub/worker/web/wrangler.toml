@@ -1,0 +1,9 @@
+# La puerta del servicio: una dirección que solo dice LeX.
+name = "lexclient"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "publico"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+script_name = "lex-red"

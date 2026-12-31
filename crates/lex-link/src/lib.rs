@@ -25,4 +25,4 @@ pub use party::{Options, Party};
 pub use wire::{Act, Look};
 
 /// Dónde está el servicio de todos. Sin él, solo se ven los de una misma red.
-pub const ADDRESS: Option<&str> = None;
+pub const ADDRESS: Option<&str> = Some("wss://lexclient.pages.dev/v1");

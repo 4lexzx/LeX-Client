@@ -9,9 +9,12 @@ use std::sync::Arc;
 use crate::Key;
 use crate::wire::{Act, Down, Look, MOST_ME, MOST_SEEN, Up, VERSION};
 
-/// Lo que se espera entre un aviso y el siguiente, en segundos: de quién llega, de quién se
-/// va y de lo que te pones.
+/// Lo que se espera entre un aviso y el siguiente, en segundos: de quién llega (hasta `BUSY`
+/// si no para de llegar gente, y `REST` por cada aviso para olvidarlo), de quién se va y de lo
+/// que te pones.
 const ARRIVALS: f64 = 2.0;
+const BUSY: f64 = 8.0;
+const REST: f64 = 20.0;
 const DEPARTURES: f64 = 12.0;
 const CHANGES: f64 = 0.6;
 /// Lo que se guarda lo de los demás mientras no hay conexión.
@@ -24,6 +27,8 @@ struct Told {
     see: HashSet<Key>,
     seen_at: f64,
     look_at: f64,
+    /// Cuántos avisos seguidos van, de quién hay delante.
+    rush: f64,
 }
 
 #[derive(Default)]
@@ -93,7 +98,7 @@ impl Link {
     /// Se acaba de conectar: lo primero que hay que mandar.
     pub fn opened(&mut self, now: f64) -> Vec<String> {
         let hello = Up::Hello { version: VERSION, secret: self.secret.clone(), me: self.me.clone(), look: self.look.clone() };
-        self.told = Some(Told { me: self.me.clone(), look: self.look.clone(), see: HashSet::new(), seen_at: f64::MIN, look_at: now });
+        self.told = Some(Told { me: self.me.clone(), look: self.look.clone(), see: HashSet::new(), seen_at: f64::MIN, look_at: now, rush: 0.0 });
         self.acts.clear();
         std::iter::once(hello.text()).chain(self.due(now)).collect()
     }
@@ -118,7 +123,12 @@ impl Link {
             (told.look, told.look_at) = (self.look.clone(), now);
             out.push(Up::Look(self.look.clone()).text());
         }
-        let wait = if self.see.is_subset(&told.see) { DEPARTURES } else { ARRIVALS };
+        // Si casi todos son nuevos es otro sitio, y no se hace esperar.
+        let wait = match self.see.difference(&told.see).count() {
+            0 => DEPARTURES,
+            new if new * 2 > self.see.len() => ARRIVALS,
+            _ => f64::clamp(ARRIVALS * told.rush, ARRIVALS, BUSY),
+        };
         if told.see != self.see && now - told.seen_at >= wait {
             let mut add: Vec<Key> = self.see.difference(&told.see).copied().collect();
             let mut gone: Vec<Key> = told.see.difference(&self.see).copied().collect();
@@ -127,6 +137,7 @@ impl Link {
             for k in &gone {
                 self.who.remove(k);
             }
+            told.rush = f64::min((told.rush - (now - told.seen_at) / REST).max(0.0) + 1.0, BUSY / ARRIVALS);
             (told.see, told.seen_at) = (self.see.clone(), now);
             out.push(Up::See { all: false, add, gone }.text());
             self.tidy();
@@ -387,9 +398,15 @@ mod tests {
         }
         assert_eq!(w.out.closed, [(a, "slow down".to_string())]);
         assert_eq!(w.hub.people(), 0);
-        // Antes de presentarse no se atiende nada, y una versión vieja se despide.
+        // Lo primero es presentarse, y sin tardar; una versión vieja se despide.
+        for (id, late) in [(88, 0.0), (89, 30.0)] {
+            w.hub.open(id, w.now, &mut w.out);
+            w.now += late;
+            w.hub.tick(w.now, &mut w.out);
+            w.hub.hear(id, &Up::Look(wearing(&[("cape", "x")])).text(), w.now, &mut w.out);
+        }
+        assert_eq!(w.out.closed[1..], [(88, "hello first".to_string()), (89, "silence".to_string())]);
         w.hub.open(90, w.now, &mut w.out);
-        w.hub.hear(90, &Up::Look(wearing(&[("cape", "x")])).text(), w.now, &mut w.out);
         w.hub.hear(90, &Up::Hello { version: 0, secret: "0123456789abcdef".into(), me: vec![], look: Look::default() }.text(), w.now, &mut w.out);
         assert_eq!(w.out.sent.pop(), Some((90, Down::Bye("old".into()).text())));
         assert_eq!(w.out.closed.pop(), Some((90, "old".into())));
@@ -402,10 +419,15 @@ mod tests {
         let a = w.new("ana", &[xbox(1)], &[], &[xbox(2)]);
         let before = w.said;
         for i in 0..600 {
-            w.with(a, |l| l.set_people((0..40).map(|k| xbox(1000 + i / 3 + k))));
+            w.with(a, |l| l.set_people((0..40).map(|k| xbox(1000 + i / 10 + k))));
             w.pass(0.1);
         }
-        assert!(w.said - before <= 31, "{}", w.said - before);
+        assert!(w.said - before <= 11, "{}", w.said - before);
+        // Al cambiar de sitio no se hace esperar.
+        let near: Vec<Key> = (0..40).map(|k| xbox(5000 + k)).collect();
+        w.with(a, |l| l.set_people(near.clone()));
+        w.pass(2.0);
+        assert!(w.links[&a].told.as_ref().unwrap().see.contains(&near[0]));
         assert_eq!(w.links[&a].told.as_ref().unwrap().see.len(), 40);
     }
 

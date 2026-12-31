@@ -292,11 +292,22 @@ mod system {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 mod system {
-    pub fn bind_port(port: u16) -> std::io::Result<std::net::UdpSocket> {
-        std::net::UdpSocket::bind(("0.0.0.0", port))
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+
+    pub fn bind_port(port: u16) -> std::io::Result<UdpSocket> {
+        UdpSocket::bind(("0.0.0.0", port))
     }
-    pub fn homes() -> Vec<[std::net::Ipv4Addr; 2]> {
-        Vec::new()
+    /// La red por la que se sale a internet, como suelen ser las de casa. No se manda nada.
+    pub fn homes() -> Vec<[Ipv4Addr; 2]> {
+        let own = || -> std::io::Result<IpAddr> {
+            let s = UdpSocket::bind("0.0.0.0:0")?;
+            s.connect("1.1.1.1:53")?;
+            Ok(s.local_addr()?.ip())
+        };
+        match own() {
+            Ok(IpAddr::V4(at)) => super::home(at.octets(), [255, 255, 255, 0]).into_iter().collect(),
+            _ => Vec::new(),
+        }
     }
 }
 

@@ -27,6 +27,8 @@ pub trait Outside {
 const MOST: usize = 8000;
 /// Lo que sigue viéndose alguien al que se le ha cortado la conexión, en segundos.
 const PATIENCE: f64 = 45.0;
+/// Lo que se espera a que alguien diga quién es, en segundos.
+const SILENCE: f64 = 20.0;
 /// Mensajes seguidos que se admiten, y cuántos se recuperan por segundo.
 const BURST: f64 = 60.0;
 const PACE: f64 = 4.0;
@@ -93,8 +95,13 @@ impl Hub {
         }
     }
 
-    /// De vez en cuando: se olvida a los que no han vuelto.
+    /// De vez en cuando: se corta a los que no dicen quiénes son y se olvida a los que no han vuelto.
     pub fn tick(&mut self, now: f64, out: &mut impl Outside) {
+        let mute: Vec<Id> = self.conns.iter().filter(|(_, c)| !c.greeted && now - c.at > SILENCE).map(|(id, _)| *id).collect();
+        for id in mute {
+            self.conns.remove(&id);
+            out.close(id, "silence");
+        }
         let lost: Vec<Id> = self.conns.iter().filter(|(_, c)| c.left.is_some_and(|at| now - at > PATIENCE)).map(|(id, _)| *id).collect();
         let mut news = News::default();
         for id in lost {
@@ -133,7 +140,11 @@ impl Hub {
                 }
                 out.send(id, Down::Hello { people: self.people }.text());
             }
-            Some(_) if !greeted => {}
+            // Lo primero es presentarse.
+            _ if !greeted => {
+                self.close(id, now);
+                return out.close(id, "hello first");
+            }
             Some(Up::Me(me)) => self.identify(id, &me, &mut news, out),
             Some(Up::Look(look)) => {
                 if c.look != look {

@@ -44,9 +44,18 @@ globalThis.Response = class {
   }
 };
 
+// El reloj lo mueve la prueba.
+const clock = Date.now;
+let [ahead, beat] = [0, undefined];
+Date.now = () => clock() + ahead;
+globalThis.setInterval = (f) => ((beat = f), 1);
+globalThis.clearInterval = () => (beat = undefined);
+
 const database = new DatabaseSync(":memory:");
+let broken = false;
 const sql = {
   exec(query, ...values) {
+    if (broken) throw new Error("se ha llegado al límite de hoy");
     const all = database.prepare(query);
     const rows = /^SELECT/.test(query) ? all.all(...values.map((v) => (v instanceof ArrayBuffer ? new Uint8Array(v) : v))) : (all.run(...values.map((v) => (v instanceof ArrayBuffer ? new Uint8Array(v) : v))), []);
     // Cloudflare devuelve los datos sueltos como ArrayBuffer.
@@ -57,7 +66,7 @@ const sql = {
 const { Hub, default: worker } = await import("./index.js");
 let hub = new Hub({ storage: { sql } }, {});
 const env = { HUB: { idFromName: (name) => name, get: () => hub } };
-const ask = (path, upgrade) => worker.fetch({ url: `https://lex.example${path}`, headers: new Map(upgrade ? [["Upgrade", "websocket"]] : []) }, env);
+const ask = (path, upgrade, from) => worker.fetch({ url: `https://lex.example${path}`, headers: new Map([...(upgrade ? [["Upgrade", "websocket"]] : []), ...(from ? [["CF-Connecting-IP", from]] : [])]) }, env);
 
 assert.equal((await ask("/")).status, 404);
 assert.deepEqual((await ask("/v1")).body, { people: 0 });
@@ -103,7 +112,29 @@ assert.equal(see.socket.closed.reason, "slow down");
 assert.deepEqual((await ask("/v1")).body, { people: 0 });
 for (const s of [a, b]) s.socket.close();
 await pause();
-assert.equal(hub.beat, undefined);
+beat();
+assert.deepEqual([hub.beat, hub.doors.size], [undefined, 0]);
+
+// Desde un mismo sitio no caben todos, y quien no dice nada se va.
+const mute = [];
+for (let i = 0; i < 100; i++) mute.push(await ask("/v1", true, `2001:db8:1:2:${i}::1`));
+assert.equal((await ask("/v1", true, "2001:db8:1:2:ffff::1")).status, 429);
+assert.equal((await ask("/v1", true, "192.0.2.7")).status, 101);
+ahead += 30_000;
+beat();
+assert.deepEqual([hub.beat, hub.doors.size, mute[0].webSocket.closed.reason], [undefined, 0, "silence"]);
+
+// Sin base de datos se sigue igual.
+broken = true;
+const [dani, eva] = ["x0000000000000004", "x0000000000000005"];
+const d = await join("dani", [dani], { cape: "cape-d" }, [eva]);
+const e = await join("eva", [eva], { cape: "cape-e" }, [dani]);
+assert.deepEqual([d.last().look, e.last().look].map((l) => Object.values(l)[0].cape), ["cape-e", "cape-d"]);
+broken = false;
+for (const s of [d, e]) s.socket.close();
+await pause();
+ahead += 60_000;
+beat();
 
 // Cuánto cuesta un servidor lleno: cuarenta personas que se ven todas.
 const key = (i) => `x${(0x1000 + i).toString(16).padStart(16, "0")}`;
