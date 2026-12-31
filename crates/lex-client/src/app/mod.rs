@@ -781,7 +781,7 @@ impl App {
             d.offhand = packs::offhand_slot() && me.is_some_and(|m| m.offhand);
             d.hands = hands.map(|h| h.filter(|_| inside).map(|h| hud::Tool { name: h.name, damage: h.damage, count: h.count }));
             d.effects = if inside { effects::now() } else { Vec::new() };
-            d.world = me.map(|m| (m.day as u32, (m.time * 24.0 + 6.0) % 24.0));
+            d.world = me.map(|m| (m.day as u32, (m.time * 24.0) % 24.0));
             d.combo = w.combat.combo;
             d.reach = w.combat.reach.filter(|r| now - r.1 < 4.0).map(|r| r.0);
             d.accuracy = w.accuracy(now);

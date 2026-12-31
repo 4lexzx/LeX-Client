@@ -104,8 +104,8 @@ pub fn install(base: usize, held: &Held) {
         true => info!("objeto en la mano: listo"),
         false => warning!("objeto en la mano: no se pudo poner"),
     }
-    if let Err(e) = inline::install(base + held.flat as usize, flat as *const () as usize, &FLAT) {
-        warning!("el arma del juego se verá detrás de la tuya: {e}");
+    if let Err(e) = unsafe { inline::install((base + held.flat as usize) as *const u8, flat as *const (), &FLAT) } {
+        warning!("el arma del juego se verá detrás de la tuya: {e:?}");
     }
 }
 
